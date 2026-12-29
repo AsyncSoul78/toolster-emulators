@@ -8,6 +8,7 @@ site are built from exactly this code.
 |---|---|---|---|
 | `nds-emulator` | [Nintendo DS emulator](https://toolster.net/nds_emulator) | [melonDS](https://github.com/melonDS-emu/melonDS), commit `068ef39083b4983819ee4ee25c748ff4be59f049`, unmodified | GPL-3.0-or-later |
 | `psp-emulator` | [PSP emulator](https://toolster.net/psp_emulator) | [PPSSPP](https://github.com/hrydgard/ppsspp) in the [ppsspp-wasm](https://github.com/root-hunter/ppsspp-wasm) port, commit `4d0564bc687b86d2f88e132d79ea118e290b004b`, with `patches/toolster.patch` | GPL-3.0 |
+| `ps1-emulator` | [PS1 emulator](https://toolster.net/ps1_emulator) | [PCSX ReARMed](https://github.com/libretro/pcsx_rearmed), commit `e18c57469424764a191275868fa292da5899cb42`, unmodified | GPL-2.0-or-later |
 
 ## Building
 
@@ -20,6 +21,15 @@ bash engine_src/build.sh melonDS <emsdk>/upstream/emscripten out
 ```
 
 The result is `out/emu.js` and `out/emu.wasm`; `engine_src/player.js` is the Web Worker that runs them.
+
+### PS1
+
+The same Emscripten 3.1.74, plus make:
+
+```
+cd ps1-emulator
+bash engine_src/build.sh pcsx_rearmed <emsdk>/upstream/emscripten out
+```
 
 ### PSP
 
