@@ -1,0 +1,79 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 05ec434..d563845 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -358,7 +358,7 @@ if(EMSCRIPTEN)
+ 	add_link_options("-sINCOMING_MODULE_JS_API=canvas,locateFile,print,printErr,setStatus,monitorRunDependencies,preRun,onRuntimeInitialized,onAbort,arguments,SDL2")
+ 	add_link_options("-lworkerfs.js")
+ 	if(WASM_PRELOAD_ASSETS)
+-		add_link_options("--preload-file" "${CMAKE_SOURCE_DIR}/assets@${CMAKE_INSTALL_FULL_DATADIR}/ppsspp/assets")
++		add_link_options("--preload-file" "${CMAKE_SOURCE_DIR}/assets-web@${CMAKE_INSTALL_FULL_DATADIR}/ppsspp/assets")
+ 	endif()
+ 	if(WASM_MAX_PERF AND CMAKE_BUILD_TYPE MATCHES "^(Release|RelWithDebInfo)$")
+ 		add_compile_options(-O3 -DNDEBUG)
+@@ -1587,6 +1587,7 @@ else()
+ 		SDL/SDLJoystick.h
+ 		SDL/SDLJoystick.cpp
+ 		SDL/SDLMain.cpp
++		SDL/ToolsterBridge.cpp
+ 		SDL/SDLGLGraphicsContext.cpp
+ 	)
+ 	if(EMSCRIPTEN AND WASM_ADHOC_TESTS)
+diff --git a/Core/HLE/sceMpeg.cpp b/Core/HLE/sceMpeg.cpp
+index 2afdd34..ee854d3 100644
+--- a/Core/HLE/sceMpeg.cpp
++++ b/Core/HLE/sceMpeg.cpp
+@@ -1003,7 +1003,8 @@ static bool decodePmpVideo(PSPPointer<SceMpegRingBuffer> ringbuffer, u32 pmpctxA
+ #else
+ 		av_free_packet(&packet);
+ #endif
+-		pmpframes->~H264Frames();
++		delete pmpframes;  // was an explicit destructor call followed by reuse: undefined behaviour
++		pmpframes = nullptr;
+ 		// must reset pmp_VideoSource address to zero after decoding.
+ 		pmp_videoSource = 0;
+ 		return true;
+diff --git a/SDL/SDLMain.cpp b/SDL/SDLMain.cpp
+index 9c5e54d..747a938 100644
+--- a/SDL/SDLMain.cpp
++++ b/SDL/SDLMain.cpp
+@@ -1641,11 +1641,14 @@ static int printUsage(const char *progname)
+ }
+ 
+ #ifdef __EMSCRIPTEN__
++extern int g_tlsSpeed;  // ToolsterBridge.cpp
++extern bool g_tlsPaused;
++
+ static int EmscriptenMainLoopFPS() {
+ #if PPSSPP_WASM_MAIN_LOOP_FPS < 0
+ 	return 0;
+ #elif PPSSPP_WASM_MAIN_LOOP_FPS > 0
+-	return PPSSPP_WASM_MAIN_LOOP_FPS;
++	return PPSSPP_WASM_MAIN_LOOP_FPS * g_tlsSpeed;
+ #else
+ 	// Let PPSSPP's configured display timing choose the browser callback rate.
+ 	// NativeFrame/sceDisplay still own emulation pacing; this only avoids RAF
+@@ -1724,6 +1727,9 @@ static void EmscriptenMainLoop(void *arg) {
+ 	InputStateTracker *inputTracker = state->inputTracker;
+ 
+ 	UpdateEmscriptenMainLoopTiming();
++	if (g_tlsPaused) {
++		return;
++	}
+ 
+ 	{
+ 		SDL_Event event;
+diff --git a/UI/OnScreenDisplay.cpp b/UI/OnScreenDisplay.cpp
+index 271855f..b2edb70 100644
+--- a/UI/OnScreenDisplay.cpp
++++ b/UI/OnScreenDisplay.cpp
+@@ -107,6 +107,9 @@ static void RenderLeaderboardTracker(UIContext &dc, const Bounds &bounds, const
+ }
+ 
+ void OnScreenMessagesView::Draw(UIContext &dc) {
++#ifdef __EMSCRIPTEN__
++	return;  // the web page shows its own messages
++#endif
+ 	if (g_TakeScreenshot) {
+ 		return;
+ 	}
