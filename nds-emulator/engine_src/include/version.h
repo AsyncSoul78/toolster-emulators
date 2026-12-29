@@ -1,0 +1,8 @@
+#ifndef VERSION_H
+#define VERSION_H
+#ifndef MELONDS_VERSION
+#define MELONDS_VERSION "web"
+#endif
+#define MELONDS_VERSION_BASE MELONDS_VERSION
+#define MELONDS_VERSION_SUFFIX ""
+#endif
