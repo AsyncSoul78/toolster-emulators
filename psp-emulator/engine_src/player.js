@@ -52,7 +52,10 @@
             return chain.then(function () {
                 if (j[1] === 0) { return j[2].slice(); }
                 return new Response(new Blob([j[2]]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).arrayBuffer().then(function (a) { return new Uint8Array(a); });
-            }).then(function (d) { out.push({ name: j[0], data: d }); });
+            }).then(function (d) {
+                // Homebrew is often packed as a whole memory stick (PSP/GAME/Name/EBOOT.PBP), and the engine does not start a game from such a path.
+                out.push({ name: j[0].replace(/^(?:.*\/)?PSP\/GAME\//i, ''), data: d });
+            });
         }, Promise.resolve()).then(function () { return out; });
     }
 
