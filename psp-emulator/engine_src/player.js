@@ -7,6 +7,11 @@
     'use strict';
     var CFG = window.PSP_FRAME, HOME = '/home/web_user/.config/ppsspp', GAMES = '/games', CARD = HOME + '/PSP/SAVEDATA', TMP = '/tls';
     var canvas = document.getElementById('canvas'), ac = null, started = false, paused = false, timer = 0, ids = {}, seenGame = false, cardSign = '';
+    // SDL creates the context with its own attributes and drops preserveDrawingBuffer, so pictures of a still screen came out black.
+    var realContext = canvas.getContext;
+    canvas.getContext = function (type, attr) {
+        return realContext.call(canvas, type, /^webgl/.test(type) ? Object.assign({}, attr, { preserveDrawingBuffer: true }) : attr);
+    };
 
     function post(m, tr) { m.psp = 1; parent.postMessage(m, location.origin, tr || []); }
     function fail(code, msg) { post({ ev: 'error', code: code, msg: msg ? String(msg).slice(0, 300) : '' }); }
