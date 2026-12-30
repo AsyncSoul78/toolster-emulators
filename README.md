@@ -14,6 +14,7 @@ site are built from exactly this code.
 | `sega-emulator` | [Sega emulator](https://toolster.net/sega_emulator) | [jgenesis](https://github.com/jsgroth/jgenesis), commit `67edf1f29f378ed2099062323ea7778586481011`, with one change (already applied here, listed in `engine_src/patches/web.patch`) | GPL-3.0 |
 | `c64-emulator` | [C64 emulator](https://toolster.net/c64_emulator) | [VirtualC64](https://github.com/dirkwhoffmann/virtualc64) core, commit `45ea3e67864654a24b070ee6b77a40e18c923b4d`, with our change (already applied here, listed in `engine_src/patches/core.patch`), and the free [C64 ROMs](https://github.com/NCodeGroup/c64-roms) v0.34.0 | GPL-3.0-or-later |
 | `zx-spectrum-emulator` | [ZX Spectrum emulator](https://toolster.net/zx_spectrum_emulator) | [Fuse](http://fuse-emulator.sourceforge.net) 1.6.0 and libspectrum in the form of [fuse-libretro](https://github.com/libretro/fuse-libretro), commit `17dc5532aa29448a764a922a1b99f57d5e308dde`, unmodified | GPL-3.0 |
+| `dos-emulator` | [DOS emulator](https://toolster.net/dos_emulator) | [DOSBox Pure](https://codeberg.org/schelling/dosbox-pure), commit `9f829672`, with our changes (already applied here, listed in `engine_src/patch.py`) | GPL-2.0-or-later |
 
 ## Building
 
@@ -68,6 +69,15 @@ python engine_src/build.py "$PWD/fuse-libretro" <emsdk>/upstream/emscripten "$PW
 
 The ZX Spectrum ROM images in `fuse-libretro/fuse/roms` are not covered by the GPL. Amstrad have kindly given their permission for the
 redistribution of their copyrighted material but retain that copyright.
+
+### DOS
+
+Emscripten 3.1.74 and Python 3:
+
+```
+cd dos-emulator
+python engine_src/build.py "$PWD/dosbox-pure" <emsdk>/upstream/emscripten "$PWD/out"
+```
 
 ### Sega
 
