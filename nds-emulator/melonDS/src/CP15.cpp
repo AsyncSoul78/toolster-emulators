@@ -128,6 +128,7 @@ void ARMv5::UpdateDTCMSetting()
         NDS.JIT.Memory.RemapDTCM(newDTCMBase, newDTCMSize);
         DTCMBase = newDTCMBase;
         DTCMMask = newDTCMMask;
+        WasmJit::FlushData();
     }
 }
 
@@ -144,6 +145,7 @@ void ARMv5::UpdateITCMSetting()
     {
         ITCMSize = 0;
     }
+    WasmJit::TimingsChanged();
 }
 
 
@@ -324,6 +326,7 @@ void ARMv5::UpdateRegionTimings(u32 addrstart, u32 addrend)
             MemTimings[i][3] = bustimings[3] << NDS.ARM9ClockShift;
         }
     }
+    WasmJit::TimingsChanged();
 }
 
 
@@ -1017,9 +1020,7 @@ void ARMv5::DataWrite32S(u32 addr, u32 val)
     {
         DataCycles += 1;
         *(u32*)&ITCM[addr & (ITCMPhysicalSize - 1)] = val;
-#ifdef JIT_ENABLED
         NDS.JIT.CheckAndInvalidate<0, ARMJIT_Memory::memregion_ITCM>(addr);
-#endif
         return;
     }
     if ((addr & DTCMMask) == DTCMBase)

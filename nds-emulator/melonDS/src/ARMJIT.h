@@ -23,6 +23,7 @@
 #include <optional>
 #include <memory>
 #include "types.h"
+#include "WasmJit.h"
 #include "MemConstants.h"
 #include "Args.h"
 #include "ARMJIT_Memory.h"
@@ -184,18 +185,23 @@ class ARM;
 class ARMJIT
 {
 public:
-    ARMJIT(melonDS::NDS& nds, std::optional<JITArgs>) noexcept : Memory(nds) {}
-    ~ARMJIT() noexcept {}
+    ARMJIT(melonDS::NDS& nds, std::optional<JITArgs>) noexcept : Memory(nds), NDS(nds) {}
+    ~ARMJIT() noexcept { WasmJit::Reset(nullptr); }
     void InvalidateByAddr(u32) noexcept {}
     void CheckAndInvalidateWVRAM(int) noexcept {}
     void CheckAndInvalidateITCM() noexcept {}
-    void Reset() noexcept {}
+    void Reset() noexcept { WasmJit::Reset(&NDS); }
     void JitEnableWrite() noexcept {}
     void JitEnableExecute() noexcept {}
     void CompileBlock(ARM*) noexcept {}
     void ResetBlockCache() noexcept {}
-    template <u32, int>
-    void CheckAndInvalidate(u32 addr) noexcept {}
+    template <u32, int region>
+    void CheckAndInvalidate(u32 addr) noexcept
+    {
+        if constexpr (region == ARMJIT_Memory::memregion_MainRAM) WasmJit::WriteMain(addr);
+        else if constexpr (region == ARMJIT_Memory::memregion_ITCM) WasmJit::WriteITCM(addr);
+    }
+    melonDS::NDS& NDS;
 
     ARMJIT_Memory Memory;
 };

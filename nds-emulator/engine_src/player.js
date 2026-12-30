@@ -45,9 +45,19 @@ var OPS = {
         conf = m.conf;
         want = conf.buffer_sec;
         attach(m.screens);
-        var wasm = fetch(m.wasm).then(function (r) { if (!r.ok) { throw new Error('engine'); } return r.arrayBuffer(); });
         importScripts(m.js);
-        E = await EmuEngine({ wasmBinary: await wasm });
+        // Streaming: the browser keeps the optimised code and the next visit starts at full speed.
+        E = await new Promise(function (ok, no) {
+            EmuEngine({ instantiateWasm: function (imports, done) {
+                var whole = function () {
+                    return fetch(m.wasm).then(function (r) { if (!r.ok) { throw new Error('engine'); } return r.arrayBuffer(); })
+                        .then(function (b) { return WebAssembly.instantiate(b, imports); });
+                };
+                (WebAssembly.instantiateStreaming ? WebAssembly.instantiateStreaming(fetch(m.wasm), imports).catch(whole) : whole())
+                    .then(function (r) { done(r.instance, r.module); }).catch(function () { no(new Error('engine')); });
+                return {};
+            } }).then(ok, no);
+        });
         return {};
     },
     load: function (m) {
@@ -94,6 +104,7 @@ var OPS = {
 
 var conf = {}, screens = [], pens = [], out = null, outRate = 48000, beatAt = 0;
 var on = false, frames = 0, acc = 0, last = 0, avg = 0, speed = 1, queued = 0, want = 0, rafId = 0, waitId = 0, dirtyNow = false;
+var drawn = 0, busy = 0;        // for the speed readout: pictures shown and milliseconds spent
 
 function attach(list) {
     screens = list || [];
@@ -169,6 +180,8 @@ function tick() {
             if (end) { if (i < n - 1) { acc = 0; } break; }
         }
         draw();
+        drawn++;
+        busy += performance.now() - now;
         beat(now);
     } catch (x) {
         on = false;
@@ -185,6 +198,8 @@ function beat(now) {
     b.ev = 'beat';
     b.dirty = dirtyNow;
     b.frames = frames;
+    b.drawn = drawn;
+    b.busy = busy;
     dirtyNow = false;
     self.postMessage(b);
 }

@@ -348,6 +348,9 @@ void SoftRenderer2D::DrawScanline_BGOBJ(u32 line, u32* dst)
     // color special effects
     // can likely be optimized
 
+    // Without a second target only a change of brightness is possible: nothing to mix, the top layer goes out as it is.
+    if (!(GPU2D.BlendCnt & 0x3F00) && !(GPU2D.BlendCnt & 0x80)) { memcpy(dst, BGOBJLine, 256 * 4); return; }
+
     for (int i = 0; i < 256; i++)
     {
         u32 val1 = BGOBJLine[i];
@@ -447,6 +450,43 @@ void SoftRenderer2D::DrawBG_Text(u32 line, u32 bgnum)
     u32 pixelsaddr;
     u8 color;
     u32 lastxpos;
+
+    if (!mosaic)
+    {
+        // Tile by tile; eight transparent pixels in a row are skipped at once.
+        const u32 flag = 0x01000000<<bgnum;
+        const bool deep = bgcnt & (1<<7);
+        for (int i = -(int)(xoff & 7); i < 256; i += 8)
+        {
+            u32 xpos = xoff + i;
+            u16 tile = *(u16*)&bgvram[(tilemapaddr + ((xpos & 0xF8) >> 2) + ((xpos & widexmask) << 3)) & bgvrammask];
+            u32 row = (tile & (1<<11)) ? 7-(yoff&0x7) : yoff&0x7, flip = (tile & (1<<10)) ? 7 : 0;
+            int from = std::max(i, 0), to = std::min(i + 8, 256);
+            if (deep)
+            {
+                u64 bits = *(u64*)&bgvram[(tilesetaddr + ((tile & 0x03FF) << 6) + (row << 3)) & bgvrammask];
+                if (!bits) continue;
+                u16* tpal = extpal ? GPU2D.GetBGExtPal(extpalslot, tile>>12) : pal;
+                for (int j = from; j < to; j++)
+                {
+                    u32 n = (bits >> (((j - i) ^ flip) << 3)) & 0xFF;
+                    if (n && (WindowMask[j] & (1<<bgnum))) DrawPixel(&BGOBJLine[j], tpal[n], flag);
+                }
+            }
+            else
+            {
+                u32 bits = *(u32*)&bgvram[(tilesetaddr + ((tile & 0x03FF) << 5) + (row << 2)) & bgvrammask];
+                if (!bits) continue;
+                u16* tpal = pal + ((tile & 0xF000) >> 8);
+                for (int j = from; j < to; j++)
+                {
+                    u32 n = (bits >> (((j - i) ^ flip) << 2)) & 0xF;
+                    if (n && (WindowMask[j] & (1<<bgnum))) DrawPixel(&BGOBJLine[j], tpal[n], flag);
+                }
+            }
+        }
+        return;
+    }
 
     if (bgcnt & (1<<7))
     {

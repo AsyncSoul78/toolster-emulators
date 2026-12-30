@@ -166,6 +166,7 @@ public:
     void SetPowerCnt(u32 val);
 
     void USTimer(u32 param);
+    void USTick();
 
     u16 Read(u32 addr);
     void Write(u32 addr, u16 val);

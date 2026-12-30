@@ -936,6 +936,154 @@ void SoftRenderer3D::RenderShadowMaskScanline(RendererPolygon* rp, s32 y)
     rp->XR = rp->SlopeR.Step();
 }
 
+// The inside of a polygon line, the most frequent case: no shadow, no toon or decal, ordinary depth test.
+// The same results as the general loop in RenderPolygonScanline. Hidden pixels cost no division, and what does not
+// change along the line (texture format, wrapping, blending) is decided once.
+template <int Format, bool Front>
+void SoftRenderer3D::RenderSpan(const Polygon* polygon, const Span& p)
+{
+    const u32 texparam = polygon->TexParam, polyalpha = (polygon->Attr >> 16) & 0x1F;
+    const u32 vrambase = (texparam & 0xFFFF) << 3, pal = Format == 2 ? polygon->TexPalette << 3 : polygon->TexPalette << 4;
+    const s32 width = 8 << ((texparam >> 20) & 0x7), height = 8 << ((texparam >> 23) & 0x7);
+    const u32 alpha0 = (texparam & (1<<29)) ? 0 : 31;
+    const bool linear = p.wl == p.wr && !(p.wl & 0x7F), wbuffer = polygon->WBuffer;
+    const s32 xdiff = p.xdiff;
+    const s32 xrecip = (1<<22) / xdiff;
+    const u64 magic = (((u64)1 << 40) + xdiff - 1) / xdiff;      // exact division of numbers below 2^24 by xdiff
+    const u32 dispcnt = GPU3D.RenderDispCnt, alpharef = GPU3D.RenderAlphaRef;
+    const bool aa = (dispcnt & (1<<4)) && p.edge;
+    const bool flat = p.a[0][0] == p.a[0][1] && p.a[1][0] == p.a[1][1] && p.a[2][0] == p.a[2][1];
+    const u8* tex = GPU.VRAMFlat_Texture;
+    const u8* texpal = GPU.VRAMFlat_TexPal;
+    u32 vr = (u8)(p.a[0][0] >> 3), vg = (u8)(p.a[1][0] >> 3), vb = (u8)(p.a[2][0] >> 3);
+
+    // Z along the line
+    const bool zup = p.zl < p.zr;
+    const s32 zbase = zup ? p.zl : p.zr, zdisp = zup ? p.zr - p.zl : p.zl - p.zr;
+    const s64 zstep = (s64)(zdisp >> 9);
+
+    u32* depth = &DepthBuffer[FirstPixelOffset + p.y * ScanlineWidth];
+    u32* attrs = &AttrBuffer[FirstPixelOffset + p.y * ScanlineWidth];
+    u32* colors = &ColorBuffer[FirstPixelOffset + p.y * ScanlineWidth];
+
+    for (s32 px = p.x; px < p.xlimit; px++)
+    {
+        const s32 x = px - p.x0;
+        u32 yfactor = 0;
+        s32 z = p.zl;
+        if (wbuffer)
+        {
+            u32 num = ((u32)x * (u32)p.wl) << 8, den = (u32)x * (u32)p.wl + (u32)(xdiff - x) * (u32)p.wr;
+            yfactor = den ? num / den : 0;
+            if (zdisp)
+            {
+                if (zup) z = p.zl + (s32)(((s64)zdisp * yfactor) >> 8);
+                else     z = p.zr + (s32)(((s64)zdisp * (256 - yfactor)) >> 8);
+            }
+        }
+        else if (zdisp) z = zbase + (s32)((zstep * (zup ? x : xdiff - x) * xrecip) >> 13);
+
+        u32 at = px;
+        u32 dstattr = attrs[at];
+        s32 dstz = depth[at];
+        if (!(Front && (dstattr & 0x00400010) == 0x00000010 ? z <= dstz : z < dstz))
+        {
+            if (!(dstattr & 0xF)) continue;
+            at += BufferSize;
+            dstattr = attrs[at];
+            dstz = depth[at];
+            if (!(Front && (dstattr & 0x00400010) == 0x00000010 ? z <= dstz : z < dstz)) continue;
+        }
+
+        if (!linear && !wbuffer)
+        {
+            u32 num = ((u32)x * (u32)p.wl) << 8, den = (u32)x * (u32)p.wl + (u32)(xdiff - x) * (u32)p.wr;
+            yfactor = den ? num / den : 0;
+        }
+        auto along = [&](const s32* v) -> s32
+        {
+            s32 y0 = v[0], y1 = v[1];
+            if (y0 == y1) return y0;
+            if (!linear) return y0 < y1 ? y0 + (((y1-y0) * yfactor) >> 8) : y1 + (((y0-y1) * (256-yfactor)) >> 8);
+            return y0 < y1 ? y0 + (s32)(((u64)(u32)((y1-y0) * x) * magic) >> 40) : y1 + (s32)(((u64)(u32)((y0-y1) * (xdiff-x)) * magic) >> 40);
+        };
+        if (!flat) { vr = (u8)(along(p.a[0]) >> 3); vg = (u8)(along(p.a[1]) >> 3); vb = (u8)(along(p.a[2]) >> 3); }
+
+        u32 color, alpha;
+        if constexpr (Format == 0) { color = vr | (vg << 8) | (vb << 16); alpha = polyalpha; }
+        else
+        {
+            s32 s = (s16)along(p.a[3]) >> 4, t = (s16)along(p.a[4]) >> 4;
+            u16 tcolor;
+            u32 talpha;
+            if constexpr (Format == 5)
+            {
+                u8 ta;
+                TextureLookup(texparam, polygon->TexPalette, s << 4, t << 4, &tcolor, &ta);
+                talpha = ta;
+            }
+            else
+            {
+                if (texparam & (1<<16)) { if ((texparam & (1<<18)) && (s & width)) s = (width-1) - (s & (width-1)); else s &= width-1; }
+                else if (s < 0) s = 0; else if (s >= width) s = width-1;
+                if (texparam & (1<<17)) { if ((texparam & (1<<19)) && (t & height)) t = (height-1) - (t & (height-1)); else t &= height-1; }
+                else if (t < 0) t = 0; else if (t >= height) t = height-1;
+                u32 texel = t * width + s;
+                auto palette = [&](u32 n) { return *(const u16*)&texpal[(pal + (n << 1)) & 0x1FFFF]; };
+                if constexpr (Format == 7)
+                {
+                    tcolor = *(const u16*)&tex[(vrambase + (texel << 1)) & 0x7FFFF];
+                    talpha = (tcolor & 0x8000) ? 31 : 0;
+                }
+                else if constexpr (Format == 2)
+                {
+                    u32 n = (tex[(vrambase + (texel >> 2)) & 0x7FFFF] >> ((s & 3) << 1)) & 3;
+                    tcolor = palette(n); talpha = n ? 31 : alpha0;
+                }
+                else if constexpr (Format == 3)
+                {
+                    u32 n = (tex[(vrambase + (texel >> 1)) & 0x7FFFF] >> ((s & 1) << 2)) & 15;
+                    tcolor = palette(n); talpha = n ? 31 : alpha0;
+                }
+                else
+                {
+                    u32 n = tex[(vrambase + texel) & 0x7FFFF];
+                    if constexpr (Format == 4) { tcolor = palette(n); talpha = n ? 31 : alpha0; }
+                    else if constexpr (Format == 1) { tcolor = palette(n & 0x1F); talpha = ((n >> 3) & 0x1C) + (n >> 6); }
+                    else { tcolor = palette(n & 7); talpha = n >> 3; }
+                }
+            }
+            alpha = ((talpha+1) * (polyalpha+1) - 1) >> 5;
+            if (alpha <= alpharef) continue;
+            u32 tr = (tcolor << 1) & 0x3E, tg = (tcolor >> 4) & 0x3E, tb = (tcolor >> 9) & 0x3E;
+            tr += tr != 0; tg += tg != 0; tb += tb != 0;
+            color = (((tr+1) * (vr+1) - 1) >> 6) | ((((tg+1) * (vg+1) - 1) >> 6) << 8) | ((((tb+1) * (vb+1) - 1) >> 6) << 16);
+        }
+        if (alpha <= alpharef) continue;
+        color |= alpha << 24;
+
+        if (alpha == 31)
+        {
+            u32 attr = p.polyattr | p.edge;
+            if (aa)
+            {
+                attr |= 0x1F << 8;
+                if (at < (u32)BufferSize) { colors[at+BufferSize] = colors[at]; depth[at+BufferSize] = depth[at]; attrs[at+BufferSize] = attrs[at]; }
+            }
+            depth[at] = z;
+            colors[at] = color;
+            attrs[at] = attr;
+        }
+        else
+        {
+            u32 pixeladdr = FirstPixelOffset + p.y * ScanlineWidth + at;
+            if (!(polygon->Attr & (1<<11))) z = -1;
+            PlotTranslucentPixel(pixeladdr, color, z, p.polyattr, false);
+            if ((dstattr & 0xF) && at < (u32)BufferSize) PlotTranslucentPixel(pixeladdr+BufferSize, color, z, p.polyattr, false);
+        }
+    }
+}
+
 void SoftRenderer3D::RenderPolygonScanline(RendererPolygon* rp, s32 y)
 {
     Polygon* polygon = rp->PolyData;
@@ -1209,6 +1357,19 @@ void SoftRenderer3D::RenderPolygonScanline(RendererPolygon* rp, s32 y)
     if (xlimit > 256) xlimit = 256;
 
     if (wireframe && !edge) x = std::max(x, xlimit);
+    else if (x < xlimit && !wireframe && !polygon->IsShadow && !(polygon->Attr & ((1<<14) | (3<<4))) && xend + 1 > xstart)
+    {
+        Span p { x, xlimit, y, xstart, xend + 1 - xstart, wl, wr, zl, zr, {{rl, rr}, {gl, gr}, {bl, br}, {sl, sr}, {tl, tr}}, polyattr, (u32)edge };
+        u32 format = (GPU3D.RenderDispCnt & (1<<0)) ? (polygon->TexParam >> 26) & 0x7 : 0;
+        bool front = polygon->FacingView;
+        switch (format)
+        {
+#define SPAN(n) case n: if (front) RenderSpan<n, true>(polygon, p); else RenderSpan<n, false>(polygon, p); break;
+        SPAN(0) SPAN(1) SPAN(2) SPAN(3) SPAN(4) SPAN(5) SPAN(6) SPAN(7)
+#undef SPAN
+        }
+        x = xlimit;
+    }
     else
     for (; x < xlimit; x++)
     {

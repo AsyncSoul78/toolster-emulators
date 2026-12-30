@@ -18,6 +18,7 @@
 #include "SPI.h"
 #include "SPI_Firmware.h"
 #include "RTC.h"
+#include "WasmJit.h"
 
 using namespace melonDS;
 
@@ -259,8 +260,14 @@ EMSCRIPTEN_KEEPALIVE int emu_frame(u32 keys, int touchX, int touchY, double outR
     nds->SetKeyMask(~keys & 0xFFF);
     if (touchX >= 0) { nds->TouchScreen(touchX, touchY); } else { nds->ReleaseScreen(); }
     nds->RunFrame();
+    WasmJit::Compile(6);        // горячий код игры - в wasm, не дольше 6 мс за кадр
     return nds->SPU.ReadOutput(audio, AUDIO_CAP);
 }
+
+// Для проверок: on - пользоваться ли переводом, exact - останавливаться там же, где интерпретатор, idle - пропускать ли холостые циклы.
+EMSCRIPTEN_KEEPALIVE void emu_jit(int on, int exact, int idle) { WasmJit::Enabled = on; WasmJit::Exact = exact; WasmJit::NoIdle = !idle; }
+EMSCRIPTEN_KEEPALIVE void emu_jit_mask(u32 t, u32 a) { WasmJit::SkipT = t; WasmJit::SkipA = a; }
+EMSCRIPTEN_KEEPALIVE u32* emu_jit_stats() { static u32 s[8]; WasmJit::Stats(s); return s; }
 
 EMSCRIPTEN_KEEPALIVE int emu_stopped() { return stopped; }
 EMSCRIPTEN_KEEPALIVE void emu_blow(int on) { micBlow = on; }

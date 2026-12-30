@@ -829,8 +829,10 @@ u64 NDS::NextTarget()
     s32 slice = kMaxIterationCycles;
 #ifdef __EMSCRIPTEN__
     bool sleep9 = ARM9.Halted == 1 && !HaltInterrupted(0), sleep7 = ARM7.Halted == 1 && !HaltInterrupted(1);
-    if (sleep9 && sleep7) slice = 512;
-    else if (sleep9 || sleep7) slice = 192;
+    // Timers are looked at once per slice, so running timers keep it shorter. SetIRQ ends the slice when the ARM9 wakes the ARM7.
+    bool timers = TimerCheckMask[0] | TimerCheckMask[1];
+    if (sleep7) slice = timers ? 384 : 1024;
+    else if (sleep9) slice = 192;
 #endif
     u64 max = SysTimestamp + slice;
 
@@ -840,7 +842,7 @@ u64 NDS::NextTarget()
     return max;
 }
 
-void NDS::RunSystem(u64 timestamp)
+__attribute__((noinline)) void NDS::RunSystem(u64 timestamp)
 {
     SysTimestamp = timestamp;
 
@@ -1000,7 +1002,7 @@ u32 NDS::RunFrame()
                 }
                 else
                 {
-                    ARM9.Execute<cpuMode>();
+                    if (WasmJit::Enabled) ARM9.ExecuteWasm(); else ARM9.Execute<cpuMode>();
                 }
 
                 RunTimers(0);
@@ -1413,6 +1415,9 @@ void NDS::SetIRQ(u32 cpu, u32 irq)
 {
     IF[cpu] |= (1 << irq);
     UpdateIRQ(cpu);
+#ifdef __EMSCRIPTEN__
+    if (cpu == 1 && CurCPU == 0 && ARM7.Halted == 1 && HaltInterrupted(1) && ARM9Timestamp < ARM9Target) ARM9Target = ARM9Timestamp;
+#endif
 
     if ((cpu == 1) && (CPUStop & CPUStop_Sleep))
     {

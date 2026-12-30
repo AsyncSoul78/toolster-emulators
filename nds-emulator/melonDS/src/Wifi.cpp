@@ -320,12 +320,13 @@ void Wifi::ScheduleTimer(bool first)
 {
     if (first) TimerError = 0;
 
-    s32 cycles = 33513982 * kTimerInterval;
+    u32 ticks = (ComStatus || IsMPClient || IOPORT(W_TXBusy) || USUntilPowerOn < 0) ? 1 : 4;
+    s32 cycles = 33513982 * kTimerInterval * ticks;
     cycles -= TimerError;
     s32 delay = (cycles + 999999) / 1000000;
     TimerError = (delay * 1000000) - cycles;
 
-    NDS.ScheduleEvent(Event_Wifi, !first, delay, 0, 0);
+    NDS.ScheduleEvent(Event_Wifi, !first, delay, 0, ticks);
 }
 
 void Wifi::UpdatePowerOn()
@@ -1756,7 +1757,14 @@ void Wifi::MSTimer()
     }
 }
 
+// The radio is on but silent most of the time: its clock then ticks in fours, so that it does not chop the frame into tiny pieces.
 void Wifi::USTimer(u32 param)
+{
+    for (u32 i = 0; i < std::max(param, 1u); i++) USTick();
+    ScheduleTimer(false);
+}
+
+void Wifi::USTick()
 {
     USTimestamp += kTimerInterval;
 
@@ -1936,8 +1944,6 @@ void Wifi::USTimer(u32 param)
             }
         }
     }
-
-    ScheduleTimer(false);
 }
 
 

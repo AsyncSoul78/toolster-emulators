@@ -451,6 +451,7 @@ public: // TODO: Encapsulate the rest of these members
     void NocashPrint(u32 cpu, u32 addr, bool appendNewline = true);
 
     void MonitorARM9Jump(u32 addr);
+    bool IsRunningGame() const { return RunningGame; }
 
     virtual bool DMAsInMode(u32 cpu, u32 mode) const;
     virtual bool DMAsRunning(u32 cpu) const;

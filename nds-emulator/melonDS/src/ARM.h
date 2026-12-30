@@ -59,6 +59,7 @@ class GPU;
 class ARMJIT_Memory;
 class NDS;
 class Savestate;
+namespace WasmJit { extern bool NoIdle; }
 
 class ARM
 #ifdef GDBSTUB_ENABLED
@@ -173,7 +174,7 @@ public:
     u32 IdleSeenR[16] = {};
     void CheckIdle(s32 offset)
     {
-        if (offset >= 0 || offset < -40) return;
+        if (offset >= 0 || offset < -40 || WasmJit::NoIdle) return;
         if (IdleSeenPC == R[15] && IdleSeenR[15] == CPSR && !memcmp(IdleSeenR, R, 15*4)) { IdleLoop = 1; return; }
         IdleSeenPC = R[15];
         memcpy(IdleSeenR, R, 15*4);
@@ -266,6 +267,7 @@ public:
 
     template <CPUExecuteMode mode>
     void Execute();
+    void ExecuteWasm();
 
     // all code accesses are forced nonseq 32bit
     u32 CodeRead32(u32 addr, bool branch);

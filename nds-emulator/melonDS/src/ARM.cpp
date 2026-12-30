@@ -22,6 +22,7 @@
 #include "NDS.h"
 #include "DSi.h"
 #include "ARM.h"
+#include "WasmJit.h"
 #include "ARMInterpreter.h"
 #include "AREngine.h"
 #include "ARMJIT.h"
@@ -517,6 +518,7 @@ void ARM::UpdateMode(u32 oldmode, u32 newmode, bool phony)
 
     if ((!phony) && (Num == 0))
     {
+        if (((oldmode & 0x1F) == 0x10) != ((newmode & 0x1F) == 0x10)) WasmJit::FlushData();
         if ((newmode & 0x1F) == 0x10)
             ((ARMv5*)this)->PU_Map = ((ARMv5*)this)->PU_UserMap;
         else
@@ -742,7 +744,7 @@ template void ARMv5::Execute<CPUExecuteMode::JIT>();
 #endif
 
 template <CPUExecuteMode mode>
-void ARMv4::Execute()
+__attribute__((noinline)) void ARMv4::Execute()
 {
     if constexpr (mode == CPUExecuteMode::InterpreterGDB)
         GdbCheckB();

@@ -453,6 +453,8 @@ private:
     void SetupPolygon(RendererPolygon* rp, Polygon* polygon) const;
     void RenderShadowMaskScanline(RendererPolygon* rp, s32 y);
     void RenderPolygonScanline(RendererPolygon* rp, s32 y);
+    struct Span { s32 x, xlimit, y, x0, xdiff, wl, wr, zl, zr, a[5][2]; u32 polyattr, edge; };     // a: r, g, b, s, t at both ends
+    template <int Format, bool Front> void RenderSpan(const Polygon* polygon, const Span& p);
     void RenderScanline(s32 y, int npolys);
     u32 CalculateFogDensity(u32 pixeladdr) const;
     void ScanlineFinalPass(s32 y);
