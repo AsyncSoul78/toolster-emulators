@@ -1,0 +1,184 @@
+SOURCEDIR := $(abspath $(patsubst %/,%,$(dir $(abspath $(lastword \
+	$(MAKEFILE_LIST))))))
+
+NAME := bsnes
+JGNAME := $(NAME)-jg
+
+DESCRIPTION := bsnes-jg is a cycle accurate emulator for the Super \
+	Famicom/Super Nintendo.
+
+FLAGS := -std=c++11
+FLAGS_C99 := -std=c99
+FLAGS_GB := -std=gnu11
+
+SRCDIR := $(SOURCEDIR)/src
+
+INCLUDES = -I$(SRCDIR)
+INCLUDES_JG = -I$(SRCDIR)
+
+LINKER = $(CXX)
+
+LIBS = -lm
+LIBS_STATIC = -lstdc++
+LIBS_REQUIRES := samplerate
+
+DOCS := ChangeLog COPYING README
+DOCS_EXAMPLE := README
+
+EXAMPLE := lib/example
+
+HEADERS := src/bsnes.hpp
+
+# Global symbols
+SYMBOLS := _ZN5Bsnes*
+
+override INSTALL_DATA := 0
+override INSTALL_EXAMPLE := 1
+override INSTALL_SHARED := 1
+
+include $(SOURCEDIR)/version.h
+include $(SOURCEDIR)/mk/jg.mk
+
+CPPFLAGS_GB := -DGB_INTERNAL -DGB_DISABLE_CHEATS -DGB_DISABLE_CHEAT_SEARCH \
+	-DGB_DISABLE_DEBUGGER -DGB_DISABLE_REWIND -D_GNU_SOURCE \
+	-DGB_VERSION=\"1.0.5\"
+
+INCLUDES += $(CFLAGS_SAMPLERATE) -I$(DEPDIR)
+LIBS += $(LIBS_SAMPLERATE)
+
+EXT := cpp
+
+# Example dependencies
+INCLUDES_BIN = $(INCLUDES_JG) $(CFLAGS_SDL3) $(CFLAGS_SAMPLERATE)
+LIBS_BIN = $(LIBS_SDL3) $(LIBS_SAMPLERATE)
+
+# TODO: Use -Wstrict-overflow=5 which is the highest level
+WARNINGS_ALL := $(WARNINGS_DEF) -Wformat=2 -Wstrict-overflow=2 \
+	-Wmissing-noreturn -Wcast-align -Wcast-qual
+WARNINGS_CXX := $(WARNINGS_ALL) -Wnon-virtual-dtor -Woverloaded-virtual
+WARNINGS_C := $(WARNINGS_ALL) -Wmissing-prototypes -pedantic
+
+WARNINGS := $(WARNINGS_CXX) -pedantic
+WARNINGS_ICD := $(WARNINGS_CXX)
+WARNINGS_GB := -Wall -Wno-missing-braces -Wno-multichar -Wno-unused-result
+
+CSRCS := deps/gb/apu.c \
+	deps/gb/camera.c \
+	deps/gb/display.c \
+	deps/gb/gb.c \
+	deps/gb/joypad.c \
+	deps/gb/mbc.c \
+	deps/gb/memory.c \
+	deps/gb/printer.c \
+	deps/gb/random.c \
+	deps/gb/rumble.c \
+	deps/gb/save_state.c \
+	deps/gb/sgb.c \
+	deps/gb/sm83_cpu.c \
+	deps/gb/timing.c \
+	deps/gb/workboy.c \
+	deps/snes_spc/spc_dsp.c
+
+CXXSRCS := src/audio.cpp \
+	src/bsmemory.cpp \
+	src/bsnes.cpp \
+	src/cartridge.cpp \
+	src/cheat.cpp \
+	src/controller.cpp \
+	src/coprocessor/armdsp.cpp \
+	src/coprocessor/cx4.cpp \
+	src/coprocessor/dip.cpp \
+	src/coprocessor/dsp1.cpp \
+	src/coprocessor/dsp1emu.cpp \
+	src/coprocessor/dsp2.cpp \
+	src/coprocessor/dsp4.cpp \
+	src/coprocessor/dsp4emu.cpp \
+	src/coprocessor/epsonrtc.cpp \
+	src/coprocessor/event.cpp \
+	src/coprocessor/hitachidsp.cpp \
+	src/coprocessor/icd.cpp \
+	src/coprocessor/mcc.cpp \
+	src/coprocessor/msu1.cpp \
+	src/coprocessor/necdsp.cpp \
+	src/coprocessor/obc1.cpp \
+	src/coprocessor/sa1.cpp \
+	src/coprocessor/sdd1.cpp \
+	src/coprocessor/sharprtc.cpp \
+	src/coprocessor/spc7110.cpp \
+	src/coprocessor/st0010.cpp \
+	src/coprocessor/superfx.cpp \
+	src/cpu.cpp \
+	src/database.cpp \
+	src/dsp.cpp \
+	src/expansion/expansion.cpp \
+	src/expansion/satellaview.cpp \
+	src/logger.cpp \
+	src/memory.cpp \
+	src/ppu.cpp \
+	src/processor/arm7tdmi.cpp \
+	src/processor/gsu.cpp \
+	src/processor/hg51b.cpp \
+	src/processor/spc700.cpp \
+	src/processor/upd96050.cpp \
+	src/processor/wdc65816.cpp \
+	src/random.cpp \
+	src/serializer.cpp \
+	src/sfc.cpp \
+	src/sha256.cpp \
+	src/smp.cpp \
+	src/sufamiturbo.cpp \
+	src/system.cpp
+
+BINSRCS := $(EXAMPLE)/example.cpp
+
+JGSRCS := deps/snes_ntsc/snes_ntsc.c \
+	jg.cpp
+
+override OBJS += $(OBJS_SAMPLERATE)
+
+ifneq ($(ENABLE_SHARED), 0)
+	override OBJS_BIN += $(OBJS_SAMPLERATE)
+endif
+
+# Dependency commands
+BUILD_C99 = $(call COMPILE_C, $(FLAGS_C99) $(WARNINGS_C))
+BUILD_ICD = $(call COMPILE_CXX, $(FLAGS) $(WARNINGS_ICD) $(INCLUDES))
+BUILD_GB = $(call COMPILE_C, $(FLAGS_GB) $(WARNINGS_GB) $(CPPFLAGS_GB))
+
+# Example commands
+BUILD_EXAMPLE = $(call COMPILE_CXX, $(FLAGS) $(WARNINGS) $(INCLUDES_BIN))
+
+# Core commands
+BUILD_JG = $(call COMPILE_CXX, $(FLAGS) $(WARNINGS) $(INCLUDES_JG) $(CFLAGS_JG))
+BUILD_MAIN = $(call COMPILE_CXX, $(FLAGS) $(WARNINGS) $(INCLUDES))
+
+.PHONY: $(PHONY)
+
+all: $(TARGET)
+
+# Game Boy rules
+$(OBJDIR)/deps/gb/%.o: $(DEPDIR)/gb/%.c $(PREREQ)
+	$(call COMPILE_INFO,$(BUILD_GB))
+	@$(BUILD_GB)
+
+# snes_ntsc rules
+$(OBJDIR)/deps/snes_ntsc/%.o: $(DEPDIR)/snes_ntsc/%.c $(PREREQ)
+	$(call COMPILE_INFO,$(BUILD_C99))
+	@$(BUILD_C99)
+
+# snes_spc rules
+$(OBJDIR)/deps/snes_spc/%.o: $(DEPDIR)/snes_spc/%.c $(PREREQ)
+	$(call COMPILE_INFO,$(BUILD_C99))
+	@$(BUILD_C99)
+
+# snes_icd rules
+$(OBJDIR)/src/coprocessor/icd.o: $(SRCDIR)/coprocessor/icd.cpp $(PREREQ)
+	$(call COMPILE_INFO,$(BUILD_ICD))
+	@$(BUILD_ICD)
+
+install-docs::
+	cp $(DEPDIR)/gb/LICENSE $(DESTDIR)$(DOCDIR)/LICENSE-gb
+	cp $(DEPDIR)/snes_ntsc/LICENSE $(DESTDIR)$(DOCDIR)/LICENSE-ntsc
+	cp $(DEPDIR)/snes_spc/LICENSE $(DESTDIR)$(DOCDIR)/LICENSE-spc
+
+include $(SOURCEDIR)/mk/rules.mk

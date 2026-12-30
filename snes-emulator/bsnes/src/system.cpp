@@ -1,0 +1,362 @@
+/*
+ * bsnes-jg - Super Nintendo emulator
+ *
+ * Copyright (C) 2004-2020 byuu
+ * Copyright (C) 2020-2022 Rupert Carmichael
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, specifically version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program. If not, see <https://www.gnu.org/licenses/>.
+ */
+
+#include <cstring>
+
+#include "audio.hpp"
+#include "cartridge.hpp"
+#include "cheat.hpp"
+#include "controller.hpp"
+#include "coprocessor/armdsp.hpp"
+#include "coprocessor/cx4.hpp"
+#include "coprocessor/dip.hpp"
+#include "coprocessor/dsp1.hpp"
+#include "coprocessor/dsp2.hpp"
+#include "coprocessor/dsp4.hpp"
+#include "coprocessor/epsonrtc.hpp"
+#include "coprocessor/event.hpp"
+#include "coprocessor/hitachidsp.hpp"
+#include "coprocessor/icd.hpp"
+#include "coprocessor/mcc.hpp"
+#include "coprocessor/msu1.hpp"
+#include "coprocessor/necdsp.hpp"
+#include "coprocessor/obc1.hpp"
+#include "coprocessor/sa1.hpp"
+#include "coprocessor/sdd1.hpp"
+#include "coprocessor/sharprtc.hpp"
+#include "coprocessor/spc7110.hpp"
+#include "coprocessor/st0010.hpp"
+#include "coprocessor/superfx.hpp"
+#include "bsmemory.hpp"
+#include "cpu.hpp"
+#include "dsp.hpp"
+#include "expansion/expansion.hpp"
+#include "logger.hpp"
+#include "random.hpp"
+#include "settings.hpp"
+#include "sufamiturbo.hpp"
+#include "smp.hpp"
+
+namespace SuperFamicom {
+
+//only for states written before the format carried its own version
+static const std::string SerializerVersion = "115";
+
+System system;
+
+//a state holds everything every chip is in the middle of, so it can be taken
+//at the end of any frame and carries on exactly as if it hadn't been
+serializer System::serialize() {
+  if(!information.serializeSize) return {};  //should never occur
+
+  unsigned signature = serializerVersion; // previously 0x31545342
+  unsigned serializeSize = information.serializeSize;
+  bool synchronize = true;  //older states with this clear held libco stacks
+  char version[16] = {};
+  char description[512] = {};
+  bool placeholder = false;
+
+  // Note: This is here for legacy compatibility only. This version is forever frozen at 115
+  std::memcpy(&version, (const char*)SerializerVersion.c_str(), SerializerVersion.size());
+
+  serializer s(serializeSize);
+  s.integer(signature);
+  s.integer(serializeSize);
+  s.array(version);
+  s.array(description);
+  s.boolean(synchronize);
+  s.boolean(placeholder);
+  serializeAll(s);
+  return s;
+}
+
+bool System::unserialize(serializer& s) {
+  unsigned signature = 0;
+  unsigned serializeSize = 0;
+  char version[16] = {};
+  char description[512] = {};
+  bool synchronize = false;
+  bool placeholder = false;
+
+  s.integer(signature);
+  s.integer(serializeSize);
+  s.array(version);
+  s.array(description);
+  s.boolean(synchronize);
+  s.boolean(placeholder);
+
+  if (signature == 0x31545342) {
+    if (std::string{version} != SerializerVersion)
+      return false;
+    logger.log(Logger::WRN, "Loading deprecated state version, success not guaranteed.\n");
+    s.version = 0;
+  }
+  else if (signature >= 0x00020002 && signature <= serializerVersion) {
+    s.version = signature;
+  }
+  else {
+    return false;
+  }
+
+  unsigned expected = s.version == serializerVersion
+      ? information.serializeSize : serializeInit(s.version);
+  if (!synchronize || serializeSize > s.capacity() || (cartridge.has.ICD
+      ? !icd.stateSize(serializeSize, expected) : serializeSize != expected))
+    return false;
+
+  //states older than 0x00020104 lack what the chips were in the middle of: they
+  //were taken where nothing was, and need it cleared
+  if(s.version < 0x00020104) power(/* reset = */ false);
+  serializeAll(s);
+  return true;
+}
+
+unsigned System::serializeSize() {
+  return information.serializeSize;
+}
+
+//internal
+
+void System::serializeAll(serializer& s) {
+  random.serialize(s);
+  cartridge.serialize(s);
+  cpu.serialize(s);
+  smp.serialize(s);
+  ppu.serialize(s);
+  dsp.serialize(s);
+
+  if(cartridge.has.ICD) icd.serialize(s);
+  if(cartridge.has.MCC) mcc.serialize(s);
+  if(cartridge.has.DIP) dip.serialize(s);
+  if(cartridge.has.Event) event.serialize(s);
+  if(cartridge.has.SA1) sa1.serialize(s);
+  if(cartridge.has.SuperFX) superfx.serialize(s);
+  if(cartridge.has.ARMDSP) armdsp.serialize(s);
+  if(cartridge.has.HitachiDSP) hitachidsp.serialize(s);
+  if(cartridge.has.NECDSP) necdsp.serialize(s);
+  if(cartridge.has.EpsonRTC) epsonrtc.serialize(s);
+  if(cartridge.has.SharpRTC) sharprtc.serialize(s);
+  if(cartridge.has.SPC7110) spc7110.serialize(s);
+  if(cartridge.has.SDD1) sdd1.serialize(s);
+  if(cartridge.has.OBC1) obc1.serialize(s);
+  if(cartridge.has.MSU1) msu1.serialize(s);
+
+  if(cartridge.has.Cx4) cx4.serialize(s);
+  if(cartridge.has.DSP1) dsp1.serialize(s);
+  if(cartridge.has.DSP2) dsp2.serialize(s);
+  if(cartridge.has.DSP4) dsp4.serialize(s);
+  if(cartridge.has.ST0010) st0010.serialize(s);
+
+  if(cartridge.has.BSMemorySlot) bsmemory.serialize(s);
+  if(cartridge.has.SufamiTurboSlotA) sufamiturboA.serialize(s);
+  if(cartridge.has.SufamiTurboSlotB) sufamiturboB.serialize(s);
+
+  controllerPort1.serialize(s);
+  controllerPort2.serialize(s);
+  expansionPort.serialize(s);
+}
+
+//perform dry-run state save:
+//determines exactly how many bytes are needed to save state for this cartridge,
+//as amount varies per game (eg different RAM sizes, special chips, etc.)
+unsigned System::serializeInit(unsigned stateVersion) {
+  serializer s;
+  s.version = stateVersion;
+
+  unsigned signature = 0;
+  unsigned serializeSize = 0;
+  char version[16] = {};
+  char description[512] = {};
+  bool synchronize = true;
+  bool placeholder = false;
+
+  s.integer(signature);
+  s.integer(serializeSize);
+  s.array(version);
+  s.array(description);
+  s.boolean(synchronize);
+  s.boolean(placeholder);
+  serializeAll(s);
+  return s.size();
+}
+
+void System::run() {
+  dsp.frame(false);
+  cpu.main();
+  frameEvent();
+  dsp.frame(true);
+  if(!runAhead) audio.frame();
+}
+
+void System::frameEvent() {
+  ppu.refresh();
+
+  //refresh all cheat codes once per frame
+  Memory::GlobalWriteEnable = true;
+  for(Cheat::Code& code : cheats.codes) {
+    bus.write(code.address, code.data);
+  }
+  Memory::GlobalWriteEnable = false;
+}
+
+bool System::load() {
+  information = {};
+  bus.reset();
+
+  if(!cpu.load()
+      || !smp.load()
+      || !ppu.load()
+      || !dsp.load()
+      || !cartridge.load()
+      || (cartridge.has.ICD && !icd.load()))
+    return false;
+
+  const std::string region = cartridge.region();
+
+  if(region == "NTSC") {
+    information.region = Region::NTSC;
+    information.cpuFrequency = FREQ_NTSC * 6.0;
+  }
+  else if(region == "PAL") {
+    information.region = Region::PAL;
+    information.cpuFrequency = FREQ_PAL * 4.8;
+  }
+
+  const std::string headerTitle = cartridge.headerTitle();
+
+  if(configuration.hotfixes) {
+   /* Dirt Racer (Europe) relies on uninitialized memory containing certain
+      values to boot without freezing. The game itself is broken and will fail
+      to run sometimes on real hardware, but for the sake of expedience WRAM
+      is initialized to a constant value that will allow this game to always
+      boot successfully.
+    */
+    if(headerTitle == "DIRT RACER")
+      cpu.quirk();
+
+   /* Magical Drop (Japan) does not initialize the DSP registers at startup,
+      tokoton mode will hang forever in some instances even on real hardware.
+    */
+    else if(headerTitle == "MAGICAL DROP")
+      dsp.quirk();
+
+   /* Due to poor programming Rendering Ranger R2 will rarely lock up at
+      32040 * 768hz.
+    */
+    else if(headerTitle == "RENDERING RANGER R2")
+      information.apuFrequency = 32000.0 * 768.0;
+  }
+
+  if(cartridge.has.BSMemorySlot) bsmemory.load();
+
+  return information.loaded = true;
+}
+
+void System::save() {
+  if(loaded())
+    cartridge.save();
+}
+
+void System::unload() {
+  if(loaded()) {
+    controllerPort1.unload();
+    controllerPort2.unload();
+    expansionPort.unload();
+
+    if(cartridge.has.ICD) icd.unload();
+    if(cartridge.has.MCC) mcc.unload();
+    if(cartridge.has.Event) event.unload();
+    if(cartridge.has.SA1) sa1.unload();
+    if(cartridge.has.SuperFX) superfx.unload();
+    if(cartridge.has.ARMDSP) armdsp.unload();
+    if(cartridge.has.HitachiDSP) hitachidsp.unload();
+    if(cartridge.has.NECDSP) necdsp.unload();
+    if(cartridge.has.EpsonRTC) epsonrtc.unload();
+    if(cartridge.has.SharpRTC) sharprtc.unload();
+    if(cartridge.has.SPC7110) spc7110.unload();
+    if(cartridge.has.SDD1) sdd1.unload();
+    if(cartridge.has.OBC1) obc1.unload();
+    if(cartridge.has.MSU1) msu1.unload();
+    if(cartridge.has.BSMemorySlot) bsmemory.unload();
+    if(cartridge.has.SufamiTurboSlotA) sufamiturboA.unload();
+    if(cartridge.has.SufamiTurboSlotB) sufamiturboB.unload();
+
+    cartridge.unload();
+    information.loaded = false;
+  }
+}
+
+void System::power(bool reset) {
+  audio.reset();
+
+  random.entropy((Random::Entropy)configuration.entropy);
+
+  cpu.power(reset);
+  smp.power();
+  dsp.power(reset);
+  ppu.power(reset);
+
+  if(cartridge.has.ICD) icd.power();
+  if(cartridge.has.MCC) mcc.power();
+  if(cartridge.has.DIP) dip.power();
+  if(cartridge.has.Event) event.power();
+  if(cartridge.has.SA1) sa1.power();
+  if(cartridge.has.SuperFX) superfx.power();
+  if(cartridge.has.ARMDSP) armdsp.power();
+  if(cartridge.has.HitachiDSP) hitachidsp.power();
+  if(cartridge.has.NECDSP) necdsp.power();
+  if(cartridge.has.EpsonRTC) epsonrtc.power();
+  if(cartridge.has.SharpRTC) sharprtc.power();
+  if(cartridge.has.SPC7110) spc7110.power();
+  if(cartridge.has.SDD1) sdd1.power();
+  if(cartridge.has.OBC1) obc1.power();
+  if(cartridge.has.MSU1) msu1.power();
+  if(cartridge.has.Cx4) cx4.power();
+  if(cartridge.has.DSP1) dsp1.power();
+  if(cartridge.has.DSP2) dsp2.power();
+  if(cartridge.has.DSP4) dsp4.power();
+  if(cartridge.has.ST0010) st0010.power();
+  if(cartridge.has.BSMemorySlot) bsmemory.power();
+  if(cartridge.has.SufamiTurboSlotA) sufamiturboA.power();
+  if(cartridge.has.SufamiTurboSlotB) sufamiturboB.power();
+
+  if(cartridge.has.ICD) cpu.coprocessors.push_back(&icd);
+  if(cartridge.has.Event) cpu.coprocessors.push_back(&event);
+  if(cartridge.has.SA1) cpu.coprocessors.push_back(&sa1);
+  if(cartridge.has.SuperFX) cpu.coprocessors.push_back(&superfx);
+  if(cartridge.has.ARMDSP) cpu.coprocessors.push_back(&armdsp);
+  if(cartridge.has.HitachiDSP) cpu.coprocessors.push_back(&hitachidsp);
+  if(cartridge.has.NECDSP) cpu.coprocessors.push_back(&necdsp);
+  if(cartridge.has.EpsonRTC) cpu.coprocessors.push_back(&epsonrtc);
+  if(cartridge.has.SharpRTC) cpu.coprocessors.push_back(&sharprtc);
+  if(cartridge.has.SPC7110) cpu.coprocessors.push_back(&spc7110);
+  if(cartridge.has.MSU1) cpu.coprocessors.push_back(&msu1);
+  if(cartridge.has.BSMemorySlot) cpu.coprocessors.push_back(&bsmemory);
+
+  controllerPort1.power(ID::Port::Controller1);
+  controllerPort2.power(ID::Port::Controller2);
+
+  expansionPort.power();
+  expansionPort.connect(configuration.expansionPort);
+
+  information.serializeSize = serializeInit();
+}
+
+}

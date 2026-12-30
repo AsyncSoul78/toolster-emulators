@@ -1,0 +1,81 @@
+diff --git a/src/NstCartridge.cpp b/src/NstCartridge.cpp
+index eb0198b..d6835f6 100644
+--- a/src/NstCartridge.cpp
++++ b/src/NstCartridge.cpp
+@@ -392,6 +392,12 @@ namespace Nes
+ 				vs->Reset( hard );
+ 		}
+ 
++		void Cartridge::Flush()
++		{
++			if (board)
++				board->Save( savefile );
++		}
++
+ 		bool Cartridge::PowerOff()
+ 		{
+ 			try
+diff --git a/src/NstCartridge.hpp b/src/NstCartridge.hpp
+index 09fd429..bb75fcd 100644
+--- a/src/NstCartridge.hpp
++++ b/src/NstCartridge.hpp
+@@ -98,6 +98,7 @@ namespace Nes
+ 			);
+ 
+ 			void Reset(bool);
++			void Flush();
+ 			bool PowerOff();
+ 			void LoadState(State::Loader&);
+ 			void SaveState(State::Saver&,dword) const;
+diff --git a/src/NstImage.hpp b/src/NstImage.hpp
+index 211beec..c9eb3ac 100644
+--- a/src/NstImage.hpp
++++ b/src/NstImage.hpp
+@@ -119,6 +119,8 @@ namespace Nes
+ 
+ 			virtual void Reset(bool) = 0;
+ 
++			virtual void Flush() {}
++
+ 			virtual bool PowerOff()
+ 			{
+ 				return true;
+diff --git a/src/api/NstApiEmulator.cpp b/src/api/NstApiEmulator.cpp
+index 026c9d1..76b30a8 100644
+--- a/src/api/NstApiEmulator.cpp
++++ b/src/api/NstApiEmulator.cpp
+@@ -23,6 +23,7 @@
+ ////////////////////////////////////////////////////////////////////////////////////////
+ 
+ #include "../NstMachine.hpp"
++#include "../NstImage.hpp"
+ #include "NstApiEmulator.hpp"
+ 
+ namespace Nes
+@@ -49,6 +50,12 @@ namespace Nes
+ 			return machine.ExecuteFrame( video, sound, input );
+ 		}
+ 
++		void Emulator::Flush()
++		{
++			if (machine.image)
++				machine.image->Flush();
++		}
++
+ 		ulong Emulator::Frame() const throw()
+ 		{
+ 			return machine.Frame();
+diff --git a/src/api/NstApiEmulator.hpp b/src/api/NstApiEmulator.hpp
+index 1b9e3ce..ad33242 100644
+--- a/src/api/NstApiEmulator.hpp
++++ b/src/api/NstApiEmulator.hpp
+@@ -85,6 +85,9 @@ namespace Nes
+ 			*/
+ 			ulong Frame() const throw();
+ 
++			/** Hands the battery RAM to the file callback without powering off. */
++			void Flush();
++
+ 		private:
+ 
+ 			Core::Machine& machine;

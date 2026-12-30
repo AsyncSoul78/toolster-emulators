@@ -1,0 +1,26 @@
+[package]
+name = "sega-emu"
+version = "1.0.0"
+edition = "2024"
+license = "GPL-3.0"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+genesis-core = { path = "../jgenesis/backend/genesis-core" }
+genesis-config = { path = "../jgenesis/config/genesis-config" }
+smsgg-core = { path = "../jgenesis/backend/smsgg-core" }
+smsgg-config = { path = "../jgenesis/config/smsgg-config" }
+jgenesis-common = { path = "../jgenesis/common/jgenesis-common" }
+bincode = "2"
+getrandom = "0.4"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
+
+[workspace]

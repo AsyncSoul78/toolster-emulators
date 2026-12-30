@@ -1,0 +1,5 @@
+objs/*
+bsnes
+bsnes-example
+*.o
+*.d

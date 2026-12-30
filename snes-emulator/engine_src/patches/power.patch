@@ -1,0 +1,13 @@
+diff --git a/src/settings.hpp b/src/settings.hpp
+index da0e13b..cbe2e53 100644
+--- a/src/settings.hpp
++++ b/src/settings.hpp
+@@ -69,7 +69,7 @@ struct Configuration {
+   } system;
+ 
+   bool hotfixes = false;
+-  unsigned entropy = 1; // 0 = None, 1 = Low, 2 = High
++  unsigned entropy = 0; // 0 = None, 1 = Low, 2 = High
+ 
+   struct Coprocessor {
+     bool delayedSync = true;

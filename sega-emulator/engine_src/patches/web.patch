@@ -1,0 +1,27 @@
+diff --git a/common/jgenesis-common/Cargo.toml b/common/jgenesis-common/Cargo.toml
+index eca9915..b0b62fa 100644
+--- a/common/jgenesis-common/Cargo.toml
++++ b/common/jgenesis-common/Cargo.toml
+@@ -23,8 +23,6 @@ rustc-hash = { workspace = true }
+ serde = { workspace = true, optional = true }
+ time = { workspace = true }
+ 
+-[target.'cfg(target_arch = "wasm32")'.dependencies]
+-js-sys = { workspace = true }
+ 
+ [lints]
+ workspace = true
+diff --git a/common/jgenesis-common/src/timeutils.rs b/common/jgenesis-common/src/timeutils.rs
+index 19e064f..8d846ba 100644
+--- a/common/jgenesis-common/src/timeutils.rs
++++ b/common/jgenesis-common/src/timeutils.rs
+@@ -10,7 +10,8 @@ use time::{Date, Month, Weekday};
+ pub fn current_time_nanos() -> u128 {
+     cfg_select! {
+         target_arch = "wasm32" => {
+-            let current_time_ms = js_sys::Date::now();
++            unsafe extern "C" { fn emu_now() -> f64; }
++            let current_time_ms = unsafe { emu_now() };
+             (current_time_ms * 1_000_000.0) as u128
+         }
+         _ => {
