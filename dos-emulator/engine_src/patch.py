@@ -61,4 +61,19 @@ sub('src/gui/midi.cpp', 'if (midi.handler != &Midi_tsf && midi.handler != &Midi_
 sub('src/shell/shell.cpp', 'MSG_Add("SHELL_STARTUP_SUB","\\n\\n\\033[32;1mDOSBox %s Command Shell\\033[0m\\n\\n");', 'MSG_Add("SHELL_STARTUP_SUB","\\n");')
 sub('src/shell/shell.cpp', '"DOSBox version %s. Reported DOS version %d.%02d.\\n"', '"%.0sDOS version %d.%02d\\n"')
 sub('dosbox_pure_osd.h', '"DOSBOX PURE START MENU"', '"START MENU"')
+sub('src/dos/drives.h', '\tstruct unionDriveImpl* impl;\n', '\tstruct unionDriveImpl* impl;\n\tfriend void DBP_FlushSave(DOS_Drive* drive);\n')
+# Записать файлы игры сейчас, а не через секунду с лишним: перед перезапуском и скачиванием
+p = S + '/src/dos/drive_union.cpp'; s = open(p, encoding='latin-1').read()
+if 'DBP_FlushSave' not in s: open(p, 'w', encoding='latin-1', newline='\n').write(s.rstrip() + '''
+
+#ifdef __EMSCRIPTEN__
+void DBP_FlushSave(DOS_Drive* drive) // Toolster: write the pending files now
+{
+	unionDrive* u = dynamic_cast<unionDrive*>(drive);
+	if (!u || !u->impl->dirty || u->impl->save_file.empty()) return;
+	PIC_RemoveSpecificEvents(unionDriveImpl::WriteSaveFile, (Bitu)u->impl);
+	unionDriveImpl::WriteSaveFile((Bitu)u->impl);
+}
+#endif
+''')
 print('правки на месте')

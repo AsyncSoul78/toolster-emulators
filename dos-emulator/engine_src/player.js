@@ -122,6 +122,7 @@ var OPS = {
         await start(m.run, m.opt);
         return { list: say('list') };
     },
+    list: function () { return { list: say('list') }; },
     setup: function (m) { opts(m.opt); return {}; },
     image: function (m) { ask('image', m.n); return { list: say('list') }; },
     unload: function () { LOOP.halt(); live = false; E = null; disk = null; return {}; },

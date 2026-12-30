@@ -1146,3 +1146,13 @@ Bits unionDrive::UnMount(void) { delete this; return 0;  }
 
 #include <dbp_serialize.h>
 DBP_SERIALIZE_SET_POINTER_LIST(PIC_EventHandler, unionDrive, unionDriveImpl::WriteSaveFile);
+
+#ifdef __EMSCRIPTEN__
+void DBP_FlushSave(DOS_Drive* drive) // Toolster: write the pending files now
+{
+	unionDrive* u = dynamic_cast<unionDrive*>(drive);
+	if (!u || !u->impl->dirty || u->impl->save_file.empty()) return;
+	PIC_RemoveSpecificEvents(unionDriveImpl::WriteSaveFile, (Bitu)u->impl);
+	unionDriveImpl::WriteSaveFile((Bitu)u->impl);
+}
+#endif

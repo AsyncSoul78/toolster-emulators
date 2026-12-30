@@ -153,7 +153,9 @@ API void emu_state_get(void) {                                     // момен
 }
 API void emu_state_put(const uint8_t* p, size_t n) { ret = retro_unserialize(p, n) ? 1 : 0; resamp.clear(); }
 // Файлы, которые игра записала на диск C: ядро держит их архивом. ret - размер, 0 - ничего не записано
+void DBP_FlushSave(DOS_Drive* drive);
 API void emu_save_get(void) {
+	if (dbp_state == DBPSTATE_RUNNING && Drives['C' - 'A']) { DBP_FlushSave(Drives['C' - 'A']); }
 	ret = 0; std::vector<uint8_t>().swap(blobData);
 	std::string dir = "/save/";
 	FILE* f = fopen((dir + dbp_content_name + ".pure.zip").c_str(), "rb"); if (!f) { return; }

@@ -819,6 +819,7 @@ public:
 	virtual Bits UnMount(void);
 private:
 	struct unionDriveImpl* impl;
+	friend void DBP_FlushSave(DOS_Drive* drive);
 };
 
 class patchDrive : public DOS_Drive {
