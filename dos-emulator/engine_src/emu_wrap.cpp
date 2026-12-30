@@ -31,7 +31,7 @@ static bool optsDirty; static double gameRate = 70, speedNow = 1;
 static const uint32_t* pic; static int picW, picH; static std::vector<uint32_t> rgba; static bool picNew;
 static std::vector<float> fbuf; static Resampler resamp;
 static uint32_t pads[2]; static int mouseX, mouseY, mouseAbsX, mouseAbsY, mouseBtn;
-static std::vector<std::string> padText;
+static std::vector<std::string> padText; static bool keysDown[RETROK_LAST];
 static retro_keyboard_event_t keyEvent; static retro_disk_control_ext_callback disks;
 
 static void onVideo(const void* d, unsigned w, unsigned h, size_t) { if (d) { pic = (const uint32_t*) d; picW = w; picH = h; picNew = true; } }
@@ -40,6 +40,7 @@ static void onPoll() {}
 static int16_t onInput(unsigned port, unsigned dev, unsigned index, unsigned id) {
 	if (dev == RETRO_DEVICE_JOYPAD && port < 2 && id < 16) { return pads[port] >> id & 1; }
 	if (port) { return 0; }
+	if (dev == RETRO_DEVICE_KEYBOARD) { return id < RETROK_LAST && keysDown[id]; }   // ядро каждый кадр сверяется и неподтверждённую клавишу отпускает
 	if (dev == RETRO_DEVICE_MOUSE) {
 		if (id == RETRO_DEVICE_ID_MOUSE_X) { int v = mouseX; mouseX = 0; return v; }
 		if (id == RETRO_DEVICE_ID_MOUSE_Y) { int v = mouseY; mouseY = 0; return v; }
@@ -106,7 +107,7 @@ API void emu_frame(uint32_t k1, uint32_t k2, double outRate, double speed, int d
 	retro_run();
 	ret = resamp.run(fbuf.data(), (int) fbuf.size() / 2, 48000 * speed / outRate);
 }
-API void emu_key(int code, int down) { if (keyEvent) { keyEvent(down, code, 0, 0); } }
+API void emu_key(int code, int down) { if (code < 0 || code >= RETROK_LAST) { return; } keysDown[code] = down; if (keyEvent) { keyEvent(down, code, 0, 0); } }
 API void emu_mouse(int dx, int dy, int ax, int ay, int buttons) { mouseX += dx; mouseY += dy; mouseAbsX = ax; mouseAbsY = ay; mouseBtn = buttons; }
 API int emu_width(void) { return picW; }
 API int emu_height(void) { return picH; }
