@@ -1,5 +1,5 @@
 #!/bin/bash
-# PCSX ReARMed (unmodified) + emu_wrap.c -> emu.js + emu.wasm. Interpreter, no threads. Needs make and Emscripten 3.1.74.
+# PCSX ReARMed e18c574 with patches/speed.patch applied (git apply) + emu_wrap.c -> emu.js + emu.wasm. Interpreter, no threads. Needs make and Emscripten 3.1.74.
 # build.sh <folder pcsx_rearmed> <emsdk/upstream/emscripten> <output folder> [optimisation, default -O3]
 set -e
 HERE="$(cygpath -m "$(cd "$(dirname "$0")" && pwd)")"; M="$(cygpath -m "$(cd "$1" && pwd)")"; EM="$(cygpath -m "$2")"; mkdir -p "$3"; OUT="$(cygpath -m "$(cd "$3" && pwd)")"; OPT="${4:--O3}"

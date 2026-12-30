@@ -1,0 +1,1752 @@
+diff --git a/src/ARM.cpp b/src/ARM.cpp
+index 3937a99..8e6623e 100644
+--- a/src/ARM.cpp
++++ b/src/ARM.cpp
+@@ -699,6 +699,18 @@ void ARMv5::Execute()
+             }
+ 
+             // TODO optimize this shit!!!
++#ifdef __EMSCRIPTEN__
++            if (IdleLoop)
++            {
++                IdleLoop = 0;
++                if (!Halted && !IRQ)
++                {
++                    NDS.ARM9Timestamp = std::max(NDS.ARM9Timestamp + Cycles, NDS.ARM9Target);
++                    Cycles = 0;
++                    break;
++                }
++            }
++#endif
+             if (Halted)
+             {
+                 if (Halted == 1 && NDS.ARM9Timestamp < NDS.ARM9Target)
+@@ -833,6 +845,18 @@ void ARMv4::Execute()
+             }
+ 
+             // TODO optimize this shit!!!
++#ifdef __EMSCRIPTEN__
++            if (IdleLoop)
++            {
++                IdleLoop = 0;
++                if (!Halted && !IRQ)
++                {
++                    NDS.ARM7Timestamp = std::max(NDS.ARM7Timestamp + Cycles, NDS.ARM7Target);
++                    Cycles = 0;
++                    break;
++                }
++            }
++#endif
+             if (Halted)
+             {
+                 if (Halted == 1 && NDS.ARM7Timestamp < NDS.ARM7Target)
+diff --git a/src/ARM.h b/src/ARM.h
+index 88f970b..647bd6f 100644
+--- a/src/ARM.h
++++ b/src/ARM.h
+@@ -20,6 +20,7 @@
+ #define ARM_H
+ 
+ #include <algorithm>
++#include <cstring>
+ #include <optional>
+ 
+ #include "types.h"
+@@ -165,6 +166,21 @@ public:
+         u32 StopExecution;
+     };
+ 
++#ifdef __EMSCRIPTEN__
++    // Idle loops for the interpreter (the JIT has its own check). A short backward jump that finds every register just as
++    // the previous pass left it means the program is waiting: the rest of this time slice is skipped.
++    u32 IdleSeenPC = 0;
++    u32 IdleSeenR[16] = {};
++    void CheckIdle(s32 offset)
++    {
++        if (offset >= 0 || offset < -40) return;
++        if (IdleSeenPC == R[15] && IdleSeenR[15] == CPSR && !memcmp(IdleSeenR, R, 15*4)) { IdleLoop = 1; return; }
++        IdleSeenPC = R[15];
++        memcpy(IdleSeenR, R, 15*4);
++        IdleSeenR[15] = CPSR;
++    }
++#endif
++
+     u32 CodeRegion;
+     s32 CodeCycles;
+ 
+@@ -423,6 +439,9 @@ protected:
+     void BusWrite32(u32 addr, u32 val) override;
+ };
+ 
++// The interpreter calls these for every instruction. A virtual call is an indirect call, and those are slow in WebAssembly.
++#define ARM_DIRECT(cpu, call) ((cpu)->Num ? static_cast<ARMv4*>(cpu)->ARMv4::call : static_cast<ARMv5*>(cpu)->ARMv5::call)
++
+ namespace ARMInterpreter
+ {
+ 
+diff --git a/src/ARMInterpreter.cpp b/src/ARMInterpreter.cpp
+index a5726e5..f86dca2 100644
+--- a/src/ARMInterpreter.cpp
++++ b/src/ARMInterpreter.cpp
+@@ -49,7 +49,7 @@ void A_UNK(ARM* cpu)
+ 
+     cpu->R_UND[2] = oldcpsr;
+     cpu->R[14] = cpu->R[15] - 4;
+-    cpu->JumpTo(cpu->ExceptionBase + 0x04);
++    ARM_DIRECT(cpu, JumpTo(cpu->ExceptionBase + 0x04));
+ }
+ 
+ void T_UNK(ARM* cpu)
+@@ -66,7 +66,7 @@ void T_UNK(ARM* cpu)
+ 
+     cpu->R_UND[2] = oldcpsr;
+     cpu->R[14] = cpu->R[15] - 2;
+-    cpu->JumpTo(cpu->ExceptionBase + 0x04);
++    ARM_DIRECT(cpu, JumpTo(cpu->ExceptionBase + 0x04));
+ }
+ 
+ 
+@@ -90,7 +90,7 @@ void A_MSR_IMM(ARM* cpu)
+             case 0x1A:
+             case 0x1B: psr = &cpu->R_UND[2]; break;
+             default:
+-                cpu->AddCycles_C();
++                ARM_DIRECT(cpu, AddCycles_C());
+                 return;
+         }
+     }
+@@ -121,7 +121,7 @@ void A_MSR_IMM(ARM* cpu)
+     if (!(cpu->CurInstr & (1<<22)))
+         cpu->UpdateMode(oldpsr, cpu->CPSR);
+ 
+-    cpu->AddCycles_C();
++    ARM_DIRECT(cpu, AddCycles_C());
+ }
+ 
+ void A_MSR_REG(ARM* cpu)
+@@ -143,7 +143,7 @@ void A_MSR_REG(ARM* cpu)
+             case 0x1A:
+             case 0x1B: psr = &cpu->R_UND[2]; break;
+             default:
+-                cpu->AddCycles_C();
++                ARM_DIRECT(cpu, AddCycles_C());
+                 return;
+         }
+     }
+@@ -174,7 +174,7 @@ void A_MSR_REG(ARM* cpu)
+     if (!(cpu->CurInstr & (1<<22)))
+         cpu->UpdateMode(oldpsr, cpu->CPSR);
+ 
+-    cpu->AddCycles_C();
++    ARM_DIRECT(cpu, AddCycles_C());
+ }
+ 
+ void A_MRS(ARM* cpu)
+@@ -202,7 +202,7 @@ void A_MRS(ARM* cpu)
+         psr = cpu->CPSR;
+ 
+     cpu->R[(cpu->CurInstr>>12) & 0xF] = psr;
+-    cpu->AddCycles_C();
++    ARM_DIRECT(cpu, AddCycles_C());
+ }
+ 
+ 
+@@ -231,7 +231,7 @@ void A_MCR(ARM* cpu)
+         return A_UNK(cpu); // TODO: check what kind of exception it really is
+     }
+ 
+-    cpu->AddCycles_CI(1 + 1); // TODO: checkme
++    ARM_DIRECT(cpu, AddCycles_CI(1 + 1)); // TODO: checkme
+ }
+ 
+ void A_MRC(ARM* cpu)
+@@ -259,7 +259,7 @@ void A_MRC(ARM* cpu)
+         return A_UNK(cpu); // TODO: check what kind of exception it really is
+     }
+ 
+-    cpu->AddCycles_CI(2 + 1); // TODO: checkme
++    ARM_DIRECT(cpu, AddCycles_CI(2 + 1)); // TODO: checkme
+ }
+ 
+ 
+@@ -273,7 +273,7 @@ void A_SVC(ARM* cpu)
+ 
+     cpu->R_SVC[2] = oldcpsr;
+     cpu->R[14] = cpu->R[15] - 4;
+-    cpu->JumpTo(cpu->ExceptionBase + 0x08);
++    ARM_DIRECT(cpu, JumpTo(cpu->ExceptionBase + 0x08));
+ }
+ 
+ void T_SVC(ARM* cpu)
+@@ -285,7 +285,7 @@ void T_SVC(ARM* cpu)
+ 
+     cpu->R_SVC[2] = oldcpsr;
+     cpu->R[14] = cpu->R[15] - 2;
+-    cpu->JumpTo(cpu->ExceptionBase + 0x08);
++    ARM_DIRECT(cpu, JumpTo(cpu->ExceptionBase + 0x08));
+ }
+ 
+ 
+diff --git a/src/ARMInterpreter_ALU.cpp b/src/ARMInterpreter_ALU.cpp
+index 7e26e2d..faa3c16 100644
+--- a/src/ARMInterpreter_ALU.cpp
++++ b/src/ARMInterpreter_ALU.cpp
+@@ -315,10 +315,10 @@ void A_##x##_REG_ROR_REG(ARM* cpu) \
+ #define A_AND(c) \
+     u32 a = cpu->R[(cpu->CurInstr>>16) & 0xF]; \
+     u32 res = a & b; \
+-    if (c) cpu->AddCycles_CI(c); else cpu->AddCycles_C(); \
++    if (c) ARM_DIRECT(cpu, AddCycles_CI(c)); else ARM_DIRECT(cpu, AddCycles_C()); \
+     if (((cpu->CurInstr>>12) & 0xF) == 15) \
+     { \
+-        cpu->JumpTo(res & ~1); \
++        ARM_DIRECT(cpu, JumpTo(res & ~1)); \
+     } \
+     else \
+     { \
+@@ -330,10 +330,10 @@ void A_##x##_REG_ROR_REG(ARM* cpu) \
+     u32 res = a & b; \
+     cpu->SetNZ(res & 0x80000000, \
+                !res); \
+-    if (c) cpu->AddCycles_CI(c); else cpu->AddCycles_C(); \
++    if (c) ARM_DIRECT(cpu, AddCycles_CI(c)); else ARM_DIRECT(cpu, AddCycles_C()); \
+     if (((cpu->CurInstr>>12) & 0xF) == 15) \
+     { \
+-        cpu->JumpTo(res, true); \
++        ARM_DIRECT(cpu, JumpTo(res, true)); \
+     } \
+     else \
+     { \
+@@ -346,10 +346,10 @@ A_IMPLEMENT_ALU_OP(AND,_S)
+ #define A_EOR(c) \
+     u32 a = cpu->R[(cpu->CurInstr>>16) & 0xF]; \
+     u32 res = a ^ b; \
+-    if (c) cpu->AddCycles_CI(c); else cpu->AddCycles_C(); \
++    if (c) ARM_DIRECT(cpu, AddCycles_CI(c)); else ARM_DIRECT(cpu, AddCycles_C()); \
+     if (((cpu->CurInstr>>12) & 0xF) == 15) \
+     { \
+-        cpu->JumpTo(res & ~1); \
++        ARM_DIRECT(cpu, JumpTo(res & ~1)); \
+     } \
+     else \
+     { \
+@@ -361,10 +361,10 @@ A_IMPLEMENT_ALU_OP(AND,_S)
+     u32 res = a ^ b; \
+     cpu->SetNZ(res & 0x80000000, \
+                !res); \
+-    if (c) cpu->AddCycles_CI(c); else cpu->AddCycles_C(); \
++    if (c) ARM_DIRECT(cpu, AddCycles_CI(c)); else ARM_DIRECT(cpu, AddCycles_C()); \
+     if (((cpu->CurInstr>>12) & 0xF) == 15) \
+     { \
+-        cpu->JumpTo(res, true); \
++        ARM_DIRECT(cpu, JumpTo(res, true)); \
+     } \
+     else \
+     { \
+@@ -377,10 +377,10 @@ A_IMPLEMENT_ALU_OP(EOR,_S)
+ #define A_SUB(c) \
+     u32 a = cpu->R[(cpu->CurInstr>>16) & 0xF]; \
+     u32 res = a - b; \
+-    if (c) cpu->AddCycles_CI(c); else cpu->AddCycles_C(); \
++    if (c) ARM_DIRECT(cpu, AddCycles_CI(c)); else ARM_DIRECT(cpu, AddCycles_C()); \
+     if (((cpu->CurInstr>>12) & 0xF) == 15) \
+     { \
+-        cpu->JumpTo(res & ~1); \
++        ARM_DIRECT(cpu, JumpTo(res & ~1)); \
+     } \
+     else \
+     { \
+@@ -394,10 +394,10 @@ A_IMPLEMENT_ALU_OP(EOR,_S)
+                  !res, \
+                  CarrySub(a, b), \
+                  OverflowSub(a, b)); \
+-    if (c) cpu->AddCycles_CI(c); else cpu->AddCycles_C(); \
++    if (c) ARM_DIRECT(cpu, AddCycles_CI(c)); else ARM_DIRECT(cpu, AddCycles_C()); \
+     if (((cpu->CurInstr>>12) & 0xF) == 15) \
+     { \
+-        cpu->JumpTo(res, true); \
++        ARM_DIRECT(cpu, JumpTo(res, true)); \
+     } \
+     else \
+     { \
+@@ -410,10 +410,10 @@ A_IMPLEMENT_ALU_OP(SUB,)
+ #define A_RSB(c) \
+     u32 a = cpu->R[(cpu->CurInstr>>16) & 0xF]; \
+     u32 res = b - a; \
+-    if (c) cpu->AddCycles_CI(c); else cpu->AddCycles_C(); \
++    if (c) ARM_DIRECT(cpu, AddCycles_CI(c)); else ARM_DIRECT(cpu, AddCycles_C()); \
+     if (((cpu->CurInstr>>12) & 0xF) == 15) \
+     { \
+-        cpu->JumpTo(res & ~1); \
++        ARM_DIRECT(cpu, JumpTo(res & ~1)); \
+     } \
+     else \
+     { \
+@@ -427,10 +427,10 @@ A_IMPLEMENT_ALU_OP(SUB,)
+                  !res, \
+                  CarrySub(b, a), \
+                  OverflowSub(b, a)); \
+-    if (c) cpu->AddCycles_CI(c); else cpu->AddCycles_C(); \
++    if (c) ARM_DIRECT(cpu, AddCycles_CI(c)); else ARM_DIRECT(cpu, AddCycles_C()); \
+     if (((cpu->CurInstr>>12) & 0xF) == 15) \
+     { \
+-        cpu->JumpTo(res, true); \
++        ARM_DIRECT(cpu, JumpTo(res, true)); \
+     } \
+     else \
+     { \
+@@ -443,10 +443,10 @@ A_IMPLEMENT_ALU_OP(RSB,)
+ #define A_ADD(c) \
+     u32 a = cpu->R[(cpu->CurInstr>>16) & 0xF]; \
+     u32 res = a + b; \
+-    if (c) cpu->AddCycles_CI(c); else cpu->AddCycles_C(); \
++    if (c) ARM_DIRECT(cpu, AddCycles_CI(c)); else ARM_DIRECT(cpu, AddCycles_C()); \
+     if (((cpu->CurInstr>>12) & 0xF) == 15) \
+     { \
+-        cpu->JumpTo(res & ~1); \
++        ARM_DIRECT(cpu, JumpTo(res & ~1)); \
+     } \
+     else \
+     { \
+@@ -460,10 +460,10 @@ A_IMPLEMENT_ALU_OP(RSB,)
+                  !res, \
+                  CarryAdd(a, b), \
+                  OverflowAdd(a, b)); \
+-    if (c) cpu->AddCycles_CI(c); else cpu->AddCycles_C(); \
++    if (c) ARM_DIRECT(cpu, AddCycles_CI(c)); else ARM_DIRECT(cpu, AddCycles_C()); \
+     if (((cpu->CurInstr>>12) & 0xF) == 15) \
+     { \
+-        cpu->JumpTo(res, true); \
++        ARM_DIRECT(cpu, JumpTo(res, true)); \
+     } \
+     else \
+     { \
+@@ -476,10 +476,10 @@ A_IMPLEMENT_ALU_OP(ADD,)
+ #define A_ADC(c) \
+     u32 a = cpu->R[(cpu->CurInstr>>16) & 0xF]; \
+     u32 res = a + b + (cpu->CPSR&0x20000000 ? 1:0); \
+-    if (c) cpu->AddCycles_CI(c); else cpu->AddCycles_C(); \
++    if (c) ARM_DIRECT(cpu, AddCycles_CI(c)); else ARM_DIRECT(cpu, AddCycles_C()); \
+     if (((cpu->CurInstr>>12) & 0xF) == 15) \
+     { \
+-        cpu->JumpTo(res & ~1); \
++        ARM_DIRECT(cpu, JumpTo(res & ~1)); \
+     } \
+     else \
+     { \
+@@ -495,10 +495,10 @@ A_IMPLEMENT_ALU_OP(ADD,)
+                  !res, \
+                  CarryAdd(a, b) | CarryAdd(res_tmp, carry), \
+                  OverflowAdc(a, b, carry)); \
+-    if (c) cpu->AddCycles_CI(c); else cpu->AddCycles_C(); \
++    if (c) ARM_DIRECT(cpu, AddCycles_CI(c)); else ARM_DIRECT(cpu, AddCycles_C()); \
+     if (((cpu->CurInstr>>12) & 0xF) == 15) \
+     { \
+-        cpu->JumpTo(res, true); \
++        ARM_DIRECT(cpu, JumpTo(res, true)); \
+     } \
+     else \
+     { \
+@@ -511,10 +511,10 @@ A_IMPLEMENT_ALU_OP(ADC,)
+ #define A_SBC(c) \
+     u32 a = cpu->R[(cpu->CurInstr>>16) & 0xF]; \
+     u32 res = a - b - (cpu->CPSR&0x20000000 ? 0:1); \
+-    if (c) cpu->AddCycles_CI(c); else cpu->AddCycles_C(); \
++    if (c) ARM_DIRECT(cpu, AddCycles_CI(c)); else ARM_DIRECT(cpu, AddCycles_C()); \
+     if (((cpu->CurInstr>>12) & 0xF) == 15) \
+     { \
+-        cpu->JumpTo(res & ~1); \
++        ARM_DIRECT(cpu, JumpTo(res & ~1)); \
+     } \
+     else \
+     { \
+@@ -530,10 +530,10 @@ A_IMPLEMENT_ALU_OP(ADC,)
+                  !res, \
+                  CarrySub(a, b) & CarrySub(res_tmp, carry), \
+                  OverflowSbc(a, b, carry)); \
+-    if (c) cpu->AddCycles_CI(c); else cpu->AddCycles_C(); \
++    if (c) ARM_DIRECT(cpu, AddCycles_CI(c)); else ARM_DIRECT(cpu, AddCycles_C()); \
+     if (((cpu->CurInstr>>12) & 0xF) == 15) \
+     { \
+-        cpu->JumpTo(res, true); \
++        ARM_DIRECT(cpu, JumpTo(res, true)); \
+     } \
+     else \
+     { \
+@@ -546,10 +546,10 @@ A_IMPLEMENT_ALU_OP(SBC,)
+ #define A_RSC(c) \
+     u32 a = cpu->R[(cpu->CurInstr>>16) & 0xF]; \
+     u32 res = b - a - (cpu->CPSR&0x20000000 ? 0:1); \
+-    if (c) cpu->AddCycles_CI(c); else cpu->AddCycles_C(); \
++    if (c) ARM_DIRECT(cpu, AddCycles_CI(c)); else ARM_DIRECT(cpu, AddCycles_C()); \
+     if (((cpu->CurInstr>>12) & 0xF) == 15) \
+     { \
+-        cpu->JumpTo(res & ~1); \
++        ARM_DIRECT(cpu, JumpTo(res & ~1)); \
+     } \
+     else \
+     { \
+@@ -565,10 +565,10 @@ A_IMPLEMENT_ALU_OP(SBC,)
+                  !res, \
+                  CarrySub(b, a) & CarrySub(res_tmp, carry), \
+                  OverflowSbc(b, a, carry)); \
+-    if (c) cpu->AddCycles_CI(c); else cpu->AddCycles_C(); \
++    if (c) ARM_DIRECT(cpu, AddCycles_CI(c)); else ARM_DIRECT(cpu, AddCycles_C()); \
+     if (((cpu->CurInstr>>12) & 0xF) == 15) \
+     { \
+-        cpu->JumpTo(res, true); \
++        ARM_DIRECT(cpu, JumpTo(res, true)); \
+     } \
+     else \
+     { \
+@@ -583,7 +583,7 @@ A_IMPLEMENT_ALU_OP(RSC,)
+     u32 res = a & b; \
+     cpu->SetNZ(res & 0x80000000, \
+                !res); \
+-    if (c) cpu->AddCycles_CI(c); else cpu->AddCycles_C();
++    if (c) ARM_DIRECT(cpu, AddCycles_CI(c)); else ARM_DIRECT(cpu, AddCycles_C());
+ 
+ A_IMPLEMENT_ALU_TEST(TST,_S)
+ 
+@@ -593,7 +593,7 @@ A_IMPLEMENT_ALU_TEST(TST,_S)
+     u32 res = a ^ b; \
+     cpu->SetNZ(res & 0x80000000, \
+                !res); \
+-    if (c) cpu->AddCycles_CI(c); else cpu->AddCycles_C();
++    if (c) ARM_DIRECT(cpu, AddCycles_CI(c)); else ARM_DIRECT(cpu, AddCycles_C());
+ 
+ A_IMPLEMENT_ALU_TEST(TEQ,_S)
+ 
+@@ -605,7 +605,7 @@ A_IMPLEMENT_ALU_TEST(TEQ,_S)
+                  !res, \
+                  CarrySub(a, b), \
+                  OverflowSub(a, b)); \
+-    if (c) cpu->AddCycles_CI(c); else cpu->AddCycles_C();
++    if (c) ARM_DIRECT(cpu, AddCycles_CI(c)); else ARM_DIRECT(cpu, AddCycles_C());
+ 
+ A_IMPLEMENT_ALU_TEST(CMP,)
+ 
+@@ -617,7 +617,7 @@ A_IMPLEMENT_ALU_TEST(CMP,)
+                  !res, \
+                  CarryAdd(a, b), \
+                  OverflowAdd(a, b)); \
+-    if (c) cpu->AddCycles_CI(c); else cpu->AddCycles_C();
++    if (c) ARM_DIRECT(cpu, AddCycles_CI(c)); else ARM_DIRECT(cpu, AddCycles_C());
+ 
+ A_IMPLEMENT_ALU_TEST(CMN,)
+ 
+@@ -625,10 +625,10 @@ A_IMPLEMENT_ALU_TEST(CMN,)
+ #define A_ORR(c) \
+     u32 a = cpu->R[(cpu->CurInstr>>16) & 0xF]; \
+     u32 res = a | b; \
+-    if (c) cpu->AddCycles_CI(c); else cpu->AddCycles_C(); \
++    if (c) ARM_DIRECT(cpu, AddCycles_CI(c)); else ARM_DIRECT(cpu, AddCycles_C()); \
+     if (((cpu->CurInstr>>12) & 0xF) == 15) \
+     { \
+-        cpu->JumpTo(res & ~1); \
++        ARM_DIRECT(cpu, JumpTo(res & ~1)); \
+     } \
+     else \
+     { \
+@@ -640,10 +640,10 @@ A_IMPLEMENT_ALU_TEST(CMN,)
+     u32 res = a | b; \
+     cpu->SetNZ(res & 0x80000000, \
+                !res); \
+-    if (c) cpu->AddCycles_CI(c); else cpu->AddCycles_C(); \
++    if (c) ARM_DIRECT(cpu, AddCycles_CI(c)); else ARM_DIRECT(cpu, AddCycles_C()); \
+     if (((cpu->CurInstr>>12) & 0xF) == 15) \
+     { \
+-        cpu->JumpTo(res, true); \
++        ARM_DIRECT(cpu, JumpTo(res, true)); \
+     } \
+     else \
+     { \
+@@ -654,10 +654,10 @@ A_IMPLEMENT_ALU_OP(ORR,_S)
+ 
+ 
+ #define A_MOV(c) \
+-    if (c) cpu->AddCycles_CI(c); else cpu->AddCycles_C(); \
++    if (c) ARM_DIRECT(cpu, AddCycles_CI(c)); else ARM_DIRECT(cpu, AddCycles_C()); \
+     if (((cpu->CurInstr>>12) & 0xF) == 15) \
+     { \
+-        cpu->JumpTo(b & ~1); \
++        ARM_DIRECT(cpu, JumpTo(b & ~1)); \
+     } \
+     else \
+     { \
+@@ -667,10 +667,10 @@ A_IMPLEMENT_ALU_OP(ORR,_S)
+ #define A_MOV_S(c) \
+     cpu->SetNZ(b & 0x80000000, \
+                !b); \
+-    if (c) cpu->AddCycles_CI(c); else cpu->AddCycles_C(); \
++    if (c) ARM_DIRECT(cpu, AddCycles_CI(c)); else ARM_DIRECT(cpu, AddCycles_C()); \
+     if (((cpu->CurInstr>>12) & 0xF) == 15) \
+     { \
+-        cpu->JumpTo(b, true); \
++        ARM_DIRECT(cpu, JumpTo(b, true)); \
+     } \
+     else \
+     { \
+@@ -701,10 +701,10 @@ void A_MOV_REG_LSL_IMM_DBG(ARM* cpu)
+ #define A_BIC(c) \
+     u32 a = cpu->R[(cpu->CurInstr>>16) & 0xF]; \
+     u32 res = a & ~b; \
+-    if (c) cpu->AddCycles_CI(c); else cpu->AddCycles_C(); \
++    if (c) ARM_DIRECT(cpu, AddCycles_CI(c)); else ARM_DIRECT(cpu, AddCycles_C()); \
+     if (((cpu->CurInstr>>12) & 0xF) == 15) \
+     { \
+-        cpu->JumpTo(res & ~1); \
++        ARM_DIRECT(cpu, JumpTo(res & ~1)); \
+     } \
+     else \
+     { \
+@@ -716,10 +716,10 @@ void A_MOV_REG_LSL_IMM_DBG(ARM* cpu)
+     u32 res = a & ~b; \
+     cpu->SetNZ(res & 0x80000000, \
+                !res); \
+-    if (c) cpu->AddCycles_CI(c); else cpu->AddCycles_C(); \
++    if (c) ARM_DIRECT(cpu, AddCycles_CI(c)); else ARM_DIRECT(cpu, AddCycles_C()); \
+     if (((cpu->CurInstr>>12) & 0xF) == 15) \
+     { \
+-        cpu->JumpTo(res, true); \
++        ARM_DIRECT(cpu, JumpTo(res, true)); \
+     } \
+     else \
+     { \
+@@ -731,10 +731,10 @@ A_IMPLEMENT_ALU_OP(BIC,_S)
+ 
+ #define A_MVN(c) \
+     b = ~b; \
+-    if (c) cpu->AddCycles_CI(c); else cpu->AddCycles_C(); \
++    if (c) ARM_DIRECT(cpu, AddCycles_CI(c)); else ARM_DIRECT(cpu, AddCycles_C()); \
+     if (((cpu->CurInstr>>12) & 0xF) == 15) \
+     { \
+-        cpu->JumpTo(b & ~1); \
++        ARM_DIRECT(cpu, JumpTo(b & ~1)); \
+     } \
+     else \
+     { \
+@@ -745,10 +745,10 @@ A_IMPLEMENT_ALU_OP(BIC,_S)
+     b = ~b; \
+     cpu->SetNZ(b & 0x80000000, \
+                !b); \
+-    if (c) cpu->AddCycles_CI(c); else cpu->AddCycles_C(); \
++    if (c) ARM_DIRECT(cpu, AddCycles_CI(c)); else ARM_DIRECT(cpu, AddCycles_C()); \
+     if (((cpu->CurInstr>>12) & 0xF) == 15) \
+     { \
+-        cpu->JumpTo(b, true); \
++        ARM_DIRECT(cpu, JumpTo(b, true)); \
+     } \
+     else \
+     { \
+@@ -785,7 +785,7 @@ void A_MUL(ARM* cpu)
+         else cycles = 4;
+     }
+ 
+-    cpu->AddCycles_CI(cycles);
++    ARM_DIRECT(cpu, AddCycles_CI(cycles));
+ }
+ 
+ void A_MLA(ARM* cpu)
+@@ -815,7 +815,7 @@ void A_MLA(ARM* cpu)
+         else cycles = 5;
+     }
+ 
+-    cpu->AddCycles_CI(cycles);
++    ARM_DIRECT(cpu, AddCycles_CI(cycles));
+ }
+ 
+ void A_UMULL(ARM* cpu)
+@@ -845,7 +845,7 @@ void A_UMULL(ARM* cpu)
+         else cycles = 5;
+     }
+ 
+-    cpu->AddCycles_CI(cycles);
++    ARM_DIRECT(cpu, AddCycles_CI(cycles));
+ }
+ 
+ void A_UMLAL(ARM* cpu)
+@@ -878,7 +878,7 @@ void A_UMLAL(ARM* cpu)
+         else cycles = 5;
+     }
+ 
+-    cpu->AddCycles_CI(cycles);
++    ARM_DIRECT(cpu, AddCycles_CI(cycles));
+ }
+ 
+ void A_SMULL(ARM* cpu)
+@@ -908,7 +908,7 @@ void A_SMULL(ARM* cpu)
+         else cycles = 5;
+     }
+ 
+-    cpu->AddCycles_CI(cycles);
++    ARM_DIRECT(cpu, AddCycles_CI(cycles));
+ }
+ 
+ void A_SMLAL(ARM* cpu)
+@@ -941,7 +941,7 @@ void A_SMLAL(ARM* cpu)
+         else cycles = 5;
+     }
+ 
+-    cpu->AddCycles_CI(cycles);
++    ARM_DIRECT(cpu, AddCycles_CI(cycles));
+ }
+ 
+ void A_SMLAxy(ARM* cpu)
+@@ -964,7 +964,7 @@ void A_SMLAxy(ARM* cpu)
+     if (OverflowAdd(res_mul, rn))
+         cpu->CPSR |= 0x08000000;
+ 
+-    cpu->AddCycles_C(); // TODO: interlock??
++    ARM_DIRECT(cpu, AddCycles_C()); // TODO: interlock??
+ }
+ 
+ void A_SMLAWy(ARM* cpu)
+@@ -985,7 +985,7 @@ void A_SMLAWy(ARM* cpu)
+     if (OverflowAdd(res_mul, rn))
+         cpu->CPSR |= 0x08000000;
+ 
+-    cpu->AddCycles_C(); // TODO: interlock??
++    ARM_DIRECT(cpu, AddCycles_C()); // TODO: interlock??
+ }
+ 
+ void A_SMULxy(ARM* cpu)
+@@ -1003,7 +1003,7 @@ void A_SMULxy(ARM* cpu)
+     u32 res = ((s16)rm * (s16)rs);
+ 
+     cpu->R[(cpu->CurInstr >> 16) & 0xF] = res;
+-    cpu->AddCycles_C(); // TODO: interlock??
++    ARM_DIRECT(cpu, AddCycles_C()); // TODO: interlock??
+ }
+ 
+ void A_SMULWy(ARM* cpu)
+@@ -1019,7 +1019,7 @@ void A_SMULWy(ARM* cpu)
+     u32 res = ((s64)(s32)rm * (s16)rs) >> 16;
+ 
+     cpu->R[(cpu->CurInstr >> 16) & 0xF] = res;
+-    cpu->AddCycles_C(); // TODO: interlock??
++    ARM_DIRECT(cpu, AddCycles_C()); // TODO: interlock??
+ }
+ 
+ void A_SMLALxy(ARM* cpu)
+@@ -1042,7 +1042,7 @@ void A_SMLALxy(ARM* cpu)
+     cpu->R[(cpu->CurInstr >> 12) & 0xF] = (u32)res;
+     cpu->R[(cpu->CurInstr >> 16) & 0xF] = (u32)(res >> 32ULL);
+ 
+-    cpu->AddCycles_CI(1); // TODO: interlock??
++    ARM_DIRECT(cpu, AddCycles_CI(1)); // TODO: interlock??
+ }
+ 
+ 
+@@ -1068,7 +1068,7 @@ void A_CLZ(ARM* cpu)
+     }
+ 
+     cpu->R[(cpu->CurInstr >> 12) & 0xF] = res;
+-    cpu->AddCycles_C();
++    ARM_DIRECT(cpu, AddCycles_C());
+ }
+ 
+ void A_QADD(ARM* cpu)
+@@ -1086,7 +1086,7 @@ void A_QADD(ARM* cpu)
+     }
+ 
+     cpu->R[(cpu->CurInstr >> 12) & 0xF] = res;
+-    cpu->AddCycles_C(); // TODO: interlock??
++    ARM_DIRECT(cpu, AddCycles_C()); // TODO: interlock??
+ }
+ 
+ void A_QSUB(ARM* cpu)
+@@ -1104,7 +1104,7 @@ void A_QSUB(ARM* cpu)
+     }
+ 
+     cpu->R[(cpu->CurInstr >> 12) & 0xF] = res;
+-    cpu->AddCycles_C(); // TODO: interlock??
++    ARM_DIRECT(cpu, AddCycles_C()); // TODO: interlock??
+ }
+ 
+ void A_QDADD(ARM* cpu)
+@@ -1130,7 +1130,7 @@ void A_QDADD(ARM* cpu)
+     }
+ 
+     cpu->R[(cpu->CurInstr >> 12) & 0xF] = res;
+-    cpu->AddCycles_C(); // TODO: interlock??
++    ARM_DIRECT(cpu, AddCycles_C()); // TODO: interlock??
+ }
+ 
+ void A_QDSUB(ARM* cpu)
+@@ -1156,7 +1156,7 @@ void A_QDSUB(ARM* cpu)
+     }
+ 
+     cpu->R[(cpu->CurInstr >> 12) & 0xF] = res;
+-    cpu->AddCycles_C(); // TODO: interlock??
++    ARM_DIRECT(cpu, AddCycles_C()); // TODO: interlock??
+ }
+ 
+ 
+@@ -1173,7 +1173,7 @@ void T_LSL_IMM(ARM* cpu)
+     cpu->R[cpu->CurInstr & 0x7] = op;
+     cpu->SetNZ(op & 0x80000000,
+                !op);
+-    cpu->AddCycles_C();
++    ARM_DIRECT(cpu, AddCycles_C());
+ }
+ 
+ void T_LSR_IMM(ARM* cpu)
+@@ -1184,7 +1184,7 @@ void T_LSR_IMM(ARM* cpu)
+     cpu->R[cpu->CurInstr & 0x7] = op;
+     cpu->SetNZ(op & 0x80000000,
+                !op);
+-    cpu->AddCycles_C();
++    ARM_DIRECT(cpu, AddCycles_C());
+ }
+ 
+ void T_ASR_IMM(ARM* cpu)
+@@ -1195,7 +1195,7 @@ void T_ASR_IMM(ARM* cpu)
+     cpu->R[cpu->CurInstr & 0x7] = op;
+     cpu->SetNZ(op & 0x80000000,
+                !op);
+-    cpu->AddCycles_C();
++    ARM_DIRECT(cpu, AddCycles_C());
+ }
+ 
+ void T_ADD_REG_(ARM* cpu)
+@@ -1208,7 +1208,7 @@ void T_ADD_REG_(ARM* cpu)
+                  !res,
+                  CarryAdd(a, b),
+                  OverflowAdd(a, b));
+-    cpu->AddCycles_C();
++    ARM_DIRECT(cpu, AddCycles_C());
+ }
+ 
+ void T_SUB_REG_(ARM* cpu)
+@@ -1221,7 +1221,7 @@ void T_SUB_REG_(ARM* cpu)
+                  !res,
+                  CarrySub(a, b),
+                  OverflowSub(a, b));
+-    cpu->AddCycles_C();
++    ARM_DIRECT(cpu, AddCycles_C());
+ }
+ 
+ void T_ADD_IMM_(ARM* cpu)
+@@ -1234,7 +1234,7 @@ void T_ADD_IMM_(ARM* cpu)
+                  !res,
+                  CarryAdd(a, b),
+                  OverflowAdd(a, b));
+-    cpu->AddCycles_C();
++    ARM_DIRECT(cpu, AddCycles_C());
+ }
+ 
+ void T_SUB_IMM_(ARM* cpu)
+@@ -1247,7 +1247,7 @@ void T_SUB_IMM_(ARM* cpu)
+                  !res,
+                  CarrySub(a, b),
+                  OverflowSub(a, b));
+-    cpu->AddCycles_C();
++    ARM_DIRECT(cpu, AddCycles_C());
+ }
+ 
+ void T_MOV_IMM(ARM* cpu)
+@@ -1256,7 +1256,7 @@ void T_MOV_IMM(ARM* cpu)
+     cpu->R[(cpu->CurInstr >> 8) & 0x7] = b;
+     cpu->SetNZ(0,
+                !b);
+-    cpu->AddCycles_C();
++    ARM_DIRECT(cpu, AddCycles_C());
+ }
+ 
+ void T_CMP_IMM(ARM* cpu)
+@@ -1268,7 +1268,7 @@ void T_CMP_IMM(ARM* cpu)
+                  !res,
+                  CarrySub(a, b),
+                  OverflowSub(a, b));
+-    cpu->AddCycles_C();
++    ARM_DIRECT(cpu, AddCycles_C());
+ }
+ 
+ void T_ADD_IMM(ARM* cpu)
+@@ -1281,7 +1281,7 @@ void T_ADD_IMM(ARM* cpu)
+                  !res,
+                  CarryAdd(a, b),
+                  OverflowAdd(a, b));
+-    cpu->AddCycles_C();
++    ARM_DIRECT(cpu, AddCycles_C());
+ }
+ 
+ void T_SUB_IMM(ARM* cpu)
+@@ -1294,7 +1294,7 @@ void T_SUB_IMM(ARM* cpu)
+                  !res,
+                  CarrySub(a, b),
+                  OverflowSub(a, b));
+-    cpu->AddCycles_C();
++    ARM_DIRECT(cpu, AddCycles_C());
+ }
+ 
+ 
+@@ -1306,7 +1306,7 @@ void T_AND_REG(ARM* cpu)
+     cpu->R[cpu->CurInstr & 0x7] = res;
+     cpu->SetNZ(res & 0x80000000,
+                !res);
+-    cpu->AddCycles_C();
++    ARM_DIRECT(cpu, AddCycles_C());
+ }
+ 
+ void T_EOR_REG(ARM* cpu)
+@@ -1317,7 +1317,7 @@ void T_EOR_REG(ARM* cpu)
+     cpu->R[cpu->CurInstr & 0x7] = res;
+     cpu->SetNZ(res & 0x80000000,
+                !res);
+-    cpu->AddCycles_C();
++    ARM_DIRECT(cpu, AddCycles_C());
+ }
+ 
+ void T_LSL_REG(ARM* cpu)
+@@ -1328,7 +1328,7 @@ void T_LSL_REG(ARM* cpu)
+     cpu->R[cpu->CurInstr & 0x7] = a;
+     cpu->SetNZ(a & 0x80000000,
+                !a);
+-    cpu->AddCycles_CI(1);
++    ARM_DIRECT(cpu, AddCycles_CI(1));
+ }
+ 
+ void T_LSR_REG(ARM* cpu)
+@@ -1339,7 +1339,7 @@ void T_LSR_REG(ARM* cpu)
+     cpu->R[cpu->CurInstr & 0x7] = a;
+     cpu->SetNZ(a & 0x80000000,
+                !a);
+-    cpu->AddCycles_CI(1);
++    ARM_DIRECT(cpu, AddCycles_CI(1));
+ }
+ 
+ void T_ASR_REG(ARM* cpu)
+@@ -1350,7 +1350,7 @@ void T_ASR_REG(ARM* cpu)
+     cpu->R[cpu->CurInstr & 0x7] = a;
+     cpu->SetNZ(a & 0x80000000,
+                !a);
+-    cpu->AddCycles_CI(1);
++    ARM_DIRECT(cpu, AddCycles_CI(1));
+ }
+ 
+ void T_ADC_REG(ARM* cpu)
+@@ -1365,7 +1365,7 @@ void T_ADC_REG(ARM* cpu)
+                  !res,
+                  CarryAdd(a, b) | CarryAdd(res_tmp, carry),
+                  OverflowAdc(a, b, carry));
+-    cpu->AddCycles_C();
++    ARM_DIRECT(cpu, AddCycles_C());
+ }
+ 
+ void T_SBC_REG(ARM* cpu)
+@@ -1380,7 +1380,7 @@ void T_SBC_REG(ARM* cpu)
+                  !res,
+                  CarrySub(a, b) & CarrySub(res_tmp, carry),
+                  OverflowSbc(a, b, carry));
+-    cpu->AddCycles_C();
++    ARM_DIRECT(cpu, AddCycles_C());
+ }
+ 
+ void T_ROR_REG(ARM* cpu)
+@@ -1391,7 +1391,7 @@ void T_ROR_REG(ARM* cpu)
+     cpu->R[cpu->CurInstr & 0x7] = a;
+     cpu->SetNZ(a & 0x80000000,
+                !a);
+-    cpu->AddCycles_CI(1);
++    ARM_DIRECT(cpu, AddCycles_CI(1));
+ }
+ 
+ void T_TST_REG(ARM* cpu)
+@@ -1401,7 +1401,7 @@ void T_TST_REG(ARM* cpu)
+     u32 res = a & b;
+     cpu->SetNZ(res & 0x80000000,
+                !res);
+-    cpu->AddCycles_C();
++    ARM_DIRECT(cpu, AddCycles_C());
+ }
+ 
+ void T_NEG_REG(ARM* cpu)
+@@ -1413,7 +1413,7 @@ void T_NEG_REG(ARM* cpu)
+                  !res,
+                  CarrySub(0, b),
+                  OverflowSub(0, b));
+-    cpu->AddCycles_C();
++    ARM_DIRECT(cpu, AddCycles_C());
+ }
+ 
+ void T_CMP_REG(ARM* cpu)
+@@ -1425,7 +1425,7 @@ void T_CMP_REG(ARM* cpu)
+                  !res,
+                  CarrySub(a, b),
+                  OverflowSub(a, b));
+-    cpu->AddCycles_C();
++    ARM_DIRECT(cpu, AddCycles_C());
+ }
+ 
+ void T_CMN_REG(ARM* cpu)
+@@ -1437,7 +1437,7 @@ void T_CMN_REG(ARM* cpu)
+                  !res,
+                  CarryAdd(a, b),
+                  OverflowAdd(a, b));
+-    cpu->AddCycles_C();
++    ARM_DIRECT(cpu, AddCycles_C());
+ }
+ 
+ void T_ORR_REG(ARM* cpu)
+@@ -1448,7 +1448,7 @@ void T_ORR_REG(ARM* cpu)
+     cpu->R[cpu->CurInstr & 0x7] = res;
+     cpu->SetNZ(res & 0x80000000,
+                !res);
+-    cpu->AddCycles_C();
++    ARM_DIRECT(cpu, AddCycles_C());
+ }
+ 
+ void T_MUL_REG(ARM* cpu)
+@@ -1473,7 +1473,7 @@ void T_MUL_REG(ARM* cpu)
+         else if (a & 0x0000FF00) cycles += 2;
+         else                     cycles += 1;
+     }
+-    cpu->AddCycles_CI(cycles);
++    ARM_DIRECT(cpu, AddCycles_CI(cycles));
+ }
+ 
+ void T_BIC_REG(ARM* cpu)
+@@ -1484,7 +1484,7 @@ void T_BIC_REG(ARM* cpu)
+     cpu->R[cpu->CurInstr & 0x7] = res;
+     cpu->SetNZ(res & 0x80000000,
+                !res);
+-    cpu->AddCycles_C();
++    ARM_DIRECT(cpu, AddCycles_C());
+ }
+ 
+ void T_MVN_REG(ARM* cpu)
+@@ -1494,7 +1494,7 @@ void T_MVN_REG(ARM* cpu)
+     cpu->R[cpu->CurInstr & 0x7] = res;
+     cpu->SetNZ(res & 0x80000000,
+                !res);
+-    cpu->AddCycles_C();
++    ARM_DIRECT(cpu, AddCycles_C());
+ }
+ 
+ 
+@@ -1509,11 +1509,11 @@ void T_ADD_HIREG(ARM* cpu)
+     u32 a = cpu->R[rd];
+     u32 b = cpu->R[rs];
+ 
+-    cpu->AddCycles_C();
++    ARM_DIRECT(cpu, AddCycles_C());
+ 
+     if (rd == 15)
+     {
+-        cpu->JumpTo((a + b) | 1);
++        ARM_DIRECT(cpu, JumpTo((a + b) | 1));
+     }
+     else
+     {
+@@ -1534,7 +1534,7 @@ void T_CMP_HIREG(ARM* cpu)
+                  !res,
+                  CarrySub(a, b),
+                  OverflowSub(a, b));
+-    cpu->AddCycles_C();
++    ARM_DIRECT(cpu, AddCycles_C());
+ }
+ 
+ void T_MOV_HIREG(ARM* cpu)
+@@ -1542,11 +1542,11 @@ void T_MOV_HIREG(ARM* cpu)
+     u32 rd = (cpu->CurInstr & 0x7) | ((cpu->CurInstr >> 4) & 0x8);
+     u32 rs = (cpu->CurInstr >> 3) & 0xF;
+ 
+-    cpu->AddCycles_C();
++    ARM_DIRECT(cpu, AddCycles_C());
+ 
+     if (rd == 15)
+     {
+-        cpu->JumpTo(cpu->R[rs] | 1);
++        ARM_DIRECT(cpu, JumpTo(cpu->R[rs] | 1));
+     }
+     else
+     {
+@@ -1572,7 +1572,7 @@ void T_ADD_PCREL(ARM* cpu)
+     u32 val = cpu->R[15] & ~2;
+     val += ((cpu->CurInstr & 0xFF) << 2);
+     cpu->R[(cpu->CurInstr >> 8) & 0x7] = val;
+-    cpu->AddCycles_C();
++    ARM_DIRECT(cpu, AddCycles_C());
+ }
+ 
+ void T_ADD_SPREL(ARM* cpu)
+@@ -1580,7 +1580,7 @@ void T_ADD_SPREL(ARM* cpu)
+     u32 val = cpu->R[13];
+     val += ((cpu->CurInstr & 0xFF) << 2);
+     cpu->R[(cpu->CurInstr >> 8) & 0x7] = val;
+-    cpu->AddCycles_C();
++    ARM_DIRECT(cpu, AddCycles_C());
+ }
+ 
+ void T_ADD_SP(ARM* cpu)
+@@ -1591,7 +1591,7 @@ void T_ADD_SP(ARM* cpu)
+     else
+         val += ((cpu->CurInstr & 0x7F) << 2);
+     cpu->R[13] = val;
+-    cpu->AddCycles_C();
++    ARM_DIRECT(cpu, AddCycles_C());
+ }
+ 
+ 
+diff --git a/src/ARMInterpreter_Branch.cpp b/src/ARMInterpreter_Branch.cpp
+index 8775514..a837093 100644
+--- a/src/ARMInterpreter_Branch.cpp
++++ b/src/ARMInterpreter_Branch.cpp
+@@ -28,14 +28,17 @@ using Platform::LogLevel;
+ void A_B(ARM* cpu)
+ {
+     s32 offset = (s32)(cpu->CurInstr << 8) >> 6;
+-    cpu->JumpTo(cpu->R[15] + offset);
++#ifdef __EMSCRIPTEN__
++    cpu->CheckIdle(offset);
++#endif
++    ARM_DIRECT(cpu, JumpTo(cpu->R[15] + offset));
+ }
+ 
+ void A_BL(ARM* cpu)
+ {
+     s32 offset = (s32)(cpu->CurInstr << 8) >> 6;
+     cpu->R[14] = cpu->R[15] - 4;
+-    cpu->JumpTo(cpu->R[15] + offset);
++    ARM_DIRECT(cpu, JumpTo(cpu->R[15] + offset));
+ }
+ 
+ void A_BLX_IMM(ARM* cpu)
+@@ -43,18 +46,18 @@ void A_BLX_IMM(ARM* cpu)
+     s32 offset = (s32)(cpu->CurInstr << 8) >> 6;
+     if (cpu->CurInstr & 0x01000000) offset += 2;
+     cpu->R[14] = cpu->R[15] - 4;
+-    cpu->JumpTo(cpu->R[15] + offset + 1);
++    ARM_DIRECT(cpu, JumpTo(cpu->R[15] + offset + 1));
+ }
+ 
+ void A_BX(ARM* cpu)
+ {
+-    cpu->JumpTo(cpu->R[cpu->CurInstr & 0xF]);
++    ARM_DIRECT(cpu, JumpTo(cpu->R[cpu->CurInstr & 0xF]));
+ }
+ 
+ void A_BLX_REG(ARM* cpu)
+ {
+     u32 lr = cpu->R[15] - 4;
+-    cpu->JumpTo(cpu->R[cpu->CurInstr & 0xF]);
++    ARM_DIRECT(cpu, JumpTo(cpu->R[cpu->CurInstr & 0xF]));
+     cpu->R[14] = lr;
+ }
+ 
+@@ -65,15 +68,18 @@ void T_BCOND(ARM* cpu)
+     if (cpu->CheckCondition((cpu->CurInstr >> 8) & 0xF))
+     {
+         s32 offset = (s32)(cpu->CurInstr << 24) >> 23;
+-        cpu->JumpTo(cpu->R[15] + offset + 1);
++#ifdef __EMSCRIPTEN__
++        cpu->CheckIdle(offset);
++#endif
++        ARM_DIRECT(cpu, JumpTo(cpu->R[15] + offset + 1));
+     }
+     else
+-        cpu->AddCycles_C();
++        ARM_DIRECT(cpu, AddCycles_C());
+ }
+ 
+ void T_BX(ARM* cpu)
+ {
+-    cpu->JumpTo(cpu->R[(cpu->CurInstr >> 3) & 0xF]);
++    ARM_DIRECT(cpu, JumpTo(cpu->R[(cpu->CurInstr >> 3) & 0xF]));
+ }
+ 
+ void T_BLX_REG(ARM* cpu)
+@@ -85,21 +91,24 @@ void T_BLX_REG(ARM* cpu)
+     }
+ 
+     u32 lr = cpu->R[15] - 1;
+-    cpu->JumpTo(cpu->R[(cpu->CurInstr >> 3) & 0xF]);
++    ARM_DIRECT(cpu, JumpTo(cpu->R[(cpu->CurInstr >> 3) & 0xF]));
+     cpu->R[14] = lr;
+ }
+ 
+ void T_B(ARM* cpu)
+ {
+     s32 offset = (s32)((cpu->CurInstr & 0x7FF) << 21) >> 20;
+-    cpu->JumpTo(cpu->R[15] + offset + 1);
++#ifdef __EMSCRIPTEN__
++    cpu->CheckIdle(offset);
++#endif
++    ARM_DIRECT(cpu, JumpTo(cpu->R[15] + offset + 1));
+ }
+ 
+ void T_BL_LONG_1(ARM* cpu)
+ {
+     s32 offset = (s32)((cpu->CurInstr & 0x7FF) << 21) >> 9;
+     cpu->R[14] = cpu->R[15] + offset;
+-    cpu->AddCycles_C();
++    ARM_DIRECT(cpu, AddCycles_C());
+ }
+ 
+ void T_BL_LONG_2(ARM* cpu)
+@@ -122,7 +131,7 @@ void T_BL_LONG_2(ARM* cpu)
+     }
+ 
+     cpu->R[14] = (cpu->R[15] - 2) | 1;
+-    cpu->JumpTo(pc);
++    ARM_DIRECT(cpu, JumpTo(pc));
+ }
+ 
+ 
+diff --git a/src/ARMInterpreter_LoadStore.cpp b/src/ARMInterpreter_LoadStore.cpp
+index e36c547..55c0c2e 100644
+--- a/src/ARMInterpreter_LoadStore.cpp
++++ b/src/ARMInterpreter_LoadStore.cpp
+@@ -65,9 +65,9 @@ namespace melonDS::ARMInterpreter
+     u32 storeval = cpu->R[(cpu->CurInstr>>12) & 0xF]; \
+     if (((cpu->CurInstr>>12) & 0xF) == 0xF) \
+         storeval += 4; \
+-    cpu->DataWrite32(offset, storeval); \
++    ARM_DIRECT(cpu, DataWrite32(offset, storeval)); \
+     if (cpu->CurInstr & (1<<21)) cpu->R[(cpu->CurInstr>>16) & 0xF] = offset; \
+-    cpu->AddCycles_CD();
++    ARM_DIRECT(cpu, AddCycles_CD());
+ 
+ // TODO: user mode (bit21)
+ #define A_STR_POST \
+@@ -75,33 +75,33 @@ namespace melonDS::ARMInterpreter
+     u32 storeval = cpu->R[(cpu->CurInstr>>12) & 0xF]; \
+     if (((cpu->CurInstr>>12) & 0xF) == 0xF) \
+         storeval += 4; \
+-    cpu->DataWrite32(addr, storeval); \
++    ARM_DIRECT(cpu, DataWrite32(addr, storeval)); \
+     cpu->R[(cpu->CurInstr>>16) & 0xF] += offset; \
+-    cpu->AddCycles_CD();
++    ARM_DIRECT(cpu, AddCycles_CD());
+ 
+ #define A_STRB \
+     offset += cpu->R[(cpu->CurInstr>>16) & 0xF]; \
+-    cpu->DataWrite8(offset, cpu->R[(cpu->CurInstr>>12) & 0xF]); \
++    ARM_DIRECT(cpu, DataWrite8(offset, cpu->R[(cpu->CurInstr>>12) & 0xF])); \
+     if (cpu->CurInstr & (1<<21)) cpu->R[(cpu->CurInstr>>16) & 0xF] = offset; \
+-    cpu->AddCycles_CD();
++    ARM_DIRECT(cpu, AddCycles_CD());
+ 
+ // TODO: user mode (bit21)
+ #define A_STRB_POST \
+     u32 addr = cpu->R[(cpu->CurInstr>>16) & 0xF]; \
+-    cpu->DataWrite8(addr, cpu->R[(cpu->CurInstr>>12) & 0xF]); \
++    ARM_DIRECT(cpu, DataWrite8(addr, cpu->R[(cpu->CurInstr>>12) & 0xF])); \
+     cpu->R[(cpu->CurInstr>>16) & 0xF] += offset; \
+-    cpu->AddCycles_CD();
++    ARM_DIRECT(cpu, AddCycles_CD());
+ 
+ #define A_LDR \
+     offset += cpu->R[(cpu->CurInstr>>16) & 0xF]; \
+-    u32 val; cpu->DataRead32(offset, &val); \
++    u32 val; ARM_DIRECT(cpu, DataRead32(offset, &val)); \
+     val = ROR(val, ((offset&0x3)<<3)); \
+     if (cpu->CurInstr & (1<<21)) cpu->R[(cpu->CurInstr>>16) & 0xF] = offset; \
+-    cpu->AddCycles_CDI(); \
++    ARM_DIRECT(cpu, AddCycles_CDI()); \
+     if (((cpu->CurInstr>>12) & 0xF) == 15) \
+     { \
+         if (cpu->Num==1) val &= ~0x1; \
+-        cpu->JumpTo(val); \
++        ARM_DIRECT(cpu, JumpTo(val)); \
+     } \
+     else \
+     { \
+@@ -111,14 +111,14 @@ namespace melonDS::ARMInterpreter
+ // TODO: user mode
+ #define A_LDR_POST \
+     u32 addr = cpu->R[(cpu->CurInstr>>16) & 0xF]; \
+-    u32 val; cpu->DataRead32(addr, &val); \
++    u32 val; ARM_DIRECT(cpu, DataRead32(addr, &val)); \
+     val = ROR(val, ((addr&0x3)<<3)); \
+     cpu->R[(cpu->CurInstr>>16) & 0xF] += offset; \
+-    cpu->AddCycles_CDI(); \
++    ARM_DIRECT(cpu, AddCycles_CDI()); \
+     if (((cpu->CurInstr>>12) & 0xF) == 15) \
+     { \
+         if (cpu->Num==1) val &= ~0x1; \
+-        cpu->JumpTo(val); \
++        ARM_DIRECT(cpu, JumpTo(val)); \
+     } \
+     else \
+     { \
+@@ -127,18 +127,18 @@ namespace melonDS::ARMInterpreter
+ 
+ #define A_LDRB \
+     offset += cpu->R[(cpu->CurInstr>>16) & 0xF]; \
+-    u32 val; cpu->DataRead8(offset, &val); \
++    u32 val; ARM_DIRECT(cpu, DataRead8(offset, &val)); \
+     if (cpu->CurInstr & (1<<21)) cpu->R[(cpu->CurInstr>>16) & 0xF] = offset; \
+-    cpu->AddCycles_CDI(); \
++    ARM_DIRECT(cpu, AddCycles_CDI()); \
+     cpu->R[(cpu->CurInstr>>12) & 0xF] = val; \
+     if (((cpu->CurInstr>>12) & 0xF) == 15) printf("!! LDRB PC %08X\n", cpu->R[15]); \
+ 
+ // TODO: user mode
+ #define A_LDRB_POST \
+     u32 addr = cpu->R[(cpu->CurInstr>>16) & 0xF]; \
+-    u32 val; cpu->DataRead8(addr, &val); \
++    u32 val; ARM_DIRECT(cpu, DataRead8(addr, &val)); \
+     cpu->R[(cpu->CurInstr>>16) & 0xF] += offset; \
+-    cpu->AddCycles_CDI(); \
++    ARM_DIRECT(cpu, AddCycles_CDI()); \
+     cpu->R[(cpu->CurInstr>>12) & 0xF] = val; \
+     if (((cpu->CurInstr>>12) & 0xF) == 15) printf("!! LDRB PC %08X\n", cpu->R[15]); \
+ 
+@@ -225,15 +225,15 @@ A_IMPLEMENT_WB_LDRSTR(LDRB)
+ 
+ #define A_STRH \
+     offset += cpu->R[(cpu->CurInstr>>16) & 0xF]; \
+-    cpu->DataWrite16(offset, cpu->R[(cpu->CurInstr>>12) & 0xF]); \
++    ARM_DIRECT(cpu, DataWrite16(offset, cpu->R[(cpu->CurInstr>>12) & 0xF])); \
+     if (cpu->CurInstr & (1<<21)) cpu->R[(cpu->CurInstr>>16) & 0xF] = offset; \
+-    cpu->AddCycles_CD();
++    ARM_DIRECT(cpu, AddCycles_CD());
+ 
+ #define A_STRH_POST \
+     u32 addr = cpu->R[(cpu->CurInstr>>16) & 0xF]; \
+-    cpu->DataWrite16(addr, cpu->R[(cpu->CurInstr>>12) & 0xF]); \
++    ARM_DIRECT(cpu, DataWrite16(addr, cpu->R[(cpu->CurInstr>>12) & 0xF])); \
+     cpu->R[(cpu->CurInstr>>16) & 0xF] += offset; \
+-    cpu->AddCycles_CD();
++    ARM_DIRECT(cpu, AddCycles_CD());
+ 
+ // TODO: CHECK LDRD/STRD TIMINGS!!
+ 
+@@ -244,8 +244,8 @@ A_IMPLEMENT_WB_LDRSTR(LDRB)
+     u32 r = (cpu->CurInstr>>12) & 0xF; \
+     if (r&1) { r--; printf("!! MISALIGNED LDRD %d\n", r+1); } \
+     cpu->DataRead32 (offset  , &cpu->R[r  ]); \
+-    cpu->DataRead32S(offset+4, &cpu->R[r+1]); \
+-    cpu->AddCycles_CDI();
++    ARM_DIRECT(cpu, DataRead32S(offset+4, &cpu->R[r+1])); \
++    ARM_DIRECT(cpu, AddCycles_CDI());
+ 
+ #define A_LDRD_POST \
+     if (cpu->Num != 0) return; \
+@@ -254,8 +254,8 @@ A_IMPLEMENT_WB_LDRSTR(LDRB)
+     u32 r = (cpu->CurInstr>>12) & 0xF; \
+     if (r&1) { r--; printf("!! MISALIGNED LDRD_POST %d\n", r+1); } \
+     cpu->DataRead32 (addr  , &cpu->R[r  ]); \
+-    cpu->DataRead32S(addr+4, &cpu->R[r+1]); \
+-    cpu->AddCycles_CDI();
++    ARM_DIRECT(cpu, DataRead32S(addr+4, &cpu->R[r+1])); \
++    ARM_DIRECT(cpu, AddCycles_CDI());
+ 
+ #define A_STRD \
+     if (cpu->Num != 0) return; \
+@@ -264,8 +264,8 @@ A_IMPLEMENT_WB_LDRSTR(LDRB)
+     u32 r = (cpu->CurInstr>>12) & 0xF; \
+     if (r&1) { r--; printf("!! MISALIGNED STRD %d\n", r+1); } \
+     cpu->DataWrite32 (offset  , cpu->R[r  ]); \
+-    cpu->DataWrite32S(offset+4, cpu->R[r+1]); \
+-    cpu->AddCycles_CD();
++    ARM_DIRECT(cpu, DataWrite32S(offset+4, cpu->R[r+1])); \
++    ARM_DIRECT(cpu, AddCycles_CD());
+ 
+ #define A_STRD_POST \
+     if (cpu->Num != 0) return; \
+@@ -274,53 +274,53 @@ A_IMPLEMENT_WB_LDRSTR(LDRB)
+     u32 r = (cpu->CurInstr>>12) & 0xF; \
+     if (r&1) { r--; printf("!! MISALIGNED STRD_POST %d\n", r+1); } \
+     cpu->DataWrite32 (addr  , cpu->R[r  ]); \
+-    cpu->DataWrite32S(addr+4, cpu->R[r+1]); \
+-    cpu->AddCycles_CD();
++    ARM_DIRECT(cpu, DataWrite32S(addr+4, cpu->R[r+1])); \
++    ARM_DIRECT(cpu, AddCycles_CD());
+ 
+ #define A_LDRH \
+     offset += cpu->R[(cpu->CurInstr>>16) & 0xF]; \
+     if (cpu->CurInstr & (1<<21)) cpu->R[(cpu->CurInstr>>16) & 0xF] = offset; \
+-    cpu->DataRead16(offset, &cpu->R[(cpu->CurInstr>>12) & 0xF]); \
+-    cpu->AddCycles_CDI(); \
++    ARM_DIRECT(cpu, DataRead16(offset, &cpu->R[(cpu->CurInstr>>12) & 0xF])); \
++    ARM_DIRECT(cpu, AddCycles_CDI()); \
+     if (((cpu->CurInstr>>12) & 0xF) == 15) printf("!! LDRH PC %08X\n", cpu->R[15]); \
+ 
+ #define A_LDRH_POST \
+     u32 addr = cpu->R[(cpu->CurInstr>>16) & 0xF]; \
+     cpu->R[(cpu->CurInstr>>16) & 0xF] += offset; \
+-    cpu->DataRead16(addr, &cpu->R[(cpu->CurInstr>>12) & 0xF]); \
+-    cpu->AddCycles_CDI(); \
++    ARM_DIRECT(cpu, DataRead16(addr, &cpu->R[(cpu->CurInstr>>12) & 0xF])); \
++    ARM_DIRECT(cpu, AddCycles_CDI()); \
+     if (((cpu->CurInstr>>12) & 0xF) == 15) printf("!! LDRH PC %08X\n", cpu->R[15]); \
+ 
+ #define A_LDRSB \
+     offset += cpu->R[(cpu->CurInstr>>16) & 0xF]; \
+     if (cpu->CurInstr & (1<<21)) cpu->R[(cpu->CurInstr>>16) & 0xF] = offset; \
+-    cpu->DataRead8(offset, &cpu->R[(cpu->CurInstr>>12) & 0xF]); \
++    ARM_DIRECT(cpu, DataRead8(offset, &cpu->R[(cpu->CurInstr>>12) & 0xF])); \
+     cpu->R[(cpu->CurInstr>>12) & 0xF] = (s32)(s8)cpu->R[(cpu->CurInstr>>12) & 0xF]; \
+-    cpu->AddCycles_CDI(); \
++    ARM_DIRECT(cpu, AddCycles_CDI()); \
+     if (((cpu->CurInstr>>12) & 0xF) == 15) printf("!! LDRSB PC %08X\n", cpu->R[15]); \
+ 
+ #define A_LDRSB_POST \
+     u32 addr = cpu->R[(cpu->CurInstr>>16) & 0xF]; \
+     cpu->R[(cpu->CurInstr>>16) & 0xF] += offset; \
+-    cpu->DataRead8(addr, &cpu->R[(cpu->CurInstr>>12) & 0xF]); \
++    ARM_DIRECT(cpu, DataRead8(addr, &cpu->R[(cpu->CurInstr>>12) & 0xF])); \
+     cpu->R[(cpu->CurInstr>>12) & 0xF] = (s32)(s8)cpu->R[(cpu->CurInstr>>12) & 0xF]; \
+-    cpu->AddCycles_CDI(); \
++    ARM_DIRECT(cpu, AddCycles_CDI()); \
+     if (((cpu->CurInstr>>12) & 0xF) == 15) printf("!! LDRSB PC %08X\n", cpu->R[15]); \
+ 
+ #define A_LDRSH \
+     offset += cpu->R[(cpu->CurInstr>>16) & 0xF]; \
+     if (cpu->CurInstr & (1<<21)) cpu->R[(cpu->CurInstr>>16) & 0xF] = offset; \
+-    cpu->DataRead16(offset, &cpu->R[(cpu->CurInstr>>12) & 0xF]); \
++    ARM_DIRECT(cpu, DataRead16(offset, &cpu->R[(cpu->CurInstr>>12) & 0xF])); \
+     cpu->R[(cpu->CurInstr>>12) & 0xF] = (s32)(s16)cpu->R[(cpu->CurInstr>>12) & 0xF]; \
+-    cpu->AddCycles_CDI(); \
++    ARM_DIRECT(cpu, AddCycles_CDI()); \
+     if (((cpu->CurInstr>>12) & 0xF) == 15) printf("!! LDRSH PC %08X\n", cpu->R[15]); \
+ 
+ #define A_LDRSH_POST \
+     u32 addr = cpu->R[(cpu->CurInstr>>16) & 0xF]; \
+     cpu->R[(cpu->CurInstr>>16) & 0xF] += offset; \
+-    cpu->DataRead16(addr, &cpu->R[(cpu->CurInstr>>12) & 0xF]); \
++    ARM_DIRECT(cpu, DataRead16(addr, &cpu->R[(cpu->CurInstr>>12) & 0xF])); \
+     cpu->R[(cpu->CurInstr>>12) & 0xF] = (s32)(s16)cpu->R[(cpu->CurInstr>>12) & 0xF]; \
+-    cpu->AddCycles_CDI(); \
++    ARM_DIRECT(cpu, AddCycles_CDI()); \
+     if (((cpu->CurInstr>>12) & 0xF) == 15) printf("!! LDRSH PC %08X\n", cpu->R[15]); \
+ 
+ 
+@@ -364,14 +364,14 @@ void A_SWP(ARM* cpu)
+     u32 rm = cpu->R[cpu->CurInstr & 0xF];
+ 
+     u32 val;
+-    cpu->DataRead32(base, &val);
++    ARM_DIRECT(cpu, DataRead32(base, &val));
+     cpu->R[(cpu->CurInstr >> 12) & 0xF] = ROR(val, 8*(base&0x3));
+ 
+     u32 numD = cpu->DataCycles;
+-    cpu->DataWrite32(base, rm);
++    ARM_DIRECT(cpu, DataWrite32(base, rm));
+     cpu->DataCycles += numD;
+ 
+-    cpu->AddCycles_CDI();
++    ARM_DIRECT(cpu, AddCycles_CDI());
+ }
+ 
+ void A_SWPB(ARM* cpu)
+@@ -379,13 +379,13 @@ void A_SWPB(ARM* cpu)
+     u32 base = cpu->R[(cpu->CurInstr >> 16) & 0xF];
+     u32 rm = cpu->R[cpu->CurInstr & 0xF] & 0xFF;
+ 
+-    cpu->DataRead8(base, &cpu->R[(cpu->CurInstr >> 12) & 0xF]);
++    ARM_DIRECT(cpu, DataRead8(base, &cpu->R[(cpu->CurInstr >> 12) & 0xF]));
+ 
+     u32 numD = cpu->DataCycles;
+-    cpu->DataWrite8(base, rm);
++    ARM_DIRECT(cpu, DataWrite8(base, rm));
+     cpu->DataCycles += numD;
+ 
+-    cpu->AddCycles_CDI();
++    ARM_DIRECT(cpu, AddCycles_CDI());
+ }
+ 
+ 
+@@ -420,7 +420,7 @@ void A_LDM(ARM* cpu)
+         {
+             if (preinc) base += 4;
+             if (first) cpu->DataRead32 (base, &cpu->R[i]);
+-            else       cpu->DataRead32S(base, &cpu->R[i]);
++            else       ARM_DIRECT(cpu, DataRead32S(base, &cpu->R[i]));
+             first = false;
+             if (!preinc) base += 4;
+         }
+@@ -431,7 +431,7 @@ void A_LDM(ARM* cpu)
+     {
+         if (preinc) base += 4;
+         if (first) cpu->DataRead32 (base, &pc);
+-        else       cpu->DataRead32S(base, &pc);
++        else       ARM_DIRECT(cpu, DataRead32S(base, &pc));
+         if (!preinc) base += 4;
+ 
+         if (cpu->Num == 1)
+@@ -461,9 +461,9 @@ void A_LDM(ARM* cpu)
+         cpu->UpdateMode((cpu->CPSR&~0x1F)|0x10, cpu->CPSR, true);
+ 
+     if (cpu->CurInstr & (1<<15))
+-        cpu->JumpTo(pc, cpu->CurInstr & (1<<22));
++        ARM_DIRECT(cpu, JumpTo(pc, cpu->CurInstr & (1<<22)));
+ 
+-    cpu->AddCycles_CDI();
++    ARM_DIRECT(cpu, AddCycles_CDI());
+ }
+ 
+ void A_STM(ARM* cpu)
+@@ -505,12 +505,12 @@ void A_STM(ARM* cpu)
+             if (i == baseid && !isbanked)
+             {
+                 if ((cpu->Num == 0) || (!(cpu->CurInstr & ((1<<i)-1))))
+-                    first ? cpu->DataWrite32(base, oldbase) : cpu->DataWrite32S(base, oldbase);
++                    first ? ARM_DIRECT(cpu, DataWrite32(base, oldbase)) : ARM_DIRECT(cpu, DataWrite32S(base, oldbase));
+                 else
+-                    first ? cpu->DataWrite32(base, base) : cpu->DataWrite32S(base, base); // checkme
++                    first ? ARM_DIRECT(cpu, DataWrite32(base, base)) : ARM_DIRECT(cpu, DataWrite32S(base, base)); // checkme
+             }
+             else
+-                first ? cpu->DataWrite32(base, cpu->R[i]) : cpu->DataWrite32S(base, cpu->R[i]);
++                first ? ARM_DIRECT(cpu, DataWrite32(base, cpu->R[i])) : ARM_DIRECT(cpu, DataWrite32S(base, cpu->R[i]));
+ 
+             first = false;
+ 
+@@ -524,7 +524,7 @@ void A_STM(ARM* cpu)
+     if ((cpu->CurInstr & (1<<23)) && (cpu->CurInstr & (1<<21)))
+         cpu->R[baseid] = base;
+ 
+-    cpu->AddCycles_CD();
++    ARM_DIRECT(cpu, AddCycles_CD());
+ }
+ 
+ 
+@@ -537,26 +537,26 @@ void A_STM(ARM* cpu)
+ void T_LDR_PCREL(ARM* cpu)
+ {
+     u32 addr = (cpu->R[15] & ~0x2) + ((cpu->CurInstr & 0xFF) << 2);
+-    cpu->DataRead32(addr, &cpu->R[(cpu->CurInstr >> 8) & 0x7]);
++    ARM_DIRECT(cpu, DataRead32(addr, &cpu->R[(cpu->CurInstr >> 8) & 0x7]));
+ 
+-    cpu->AddCycles_CDI();
++    ARM_DIRECT(cpu, AddCycles_CDI());
+ }
+ 
+ 
+ void T_STR_REG(ARM* cpu)
+ {
+     u32 addr = cpu->R[(cpu->CurInstr >> 3) & 0x7] + cpu->R[(cpu->CurInstr >> 6) & 0x7];
+-    cpu->DataWrite32(addr, cpu->R[cpu->CurInstr & 0x7]);
++    ARM_DIRECT(cpu, DataWrite32(addr, cpu->R[cpu->CurInstr & 0x7]));
+ 
+-    cpu->AddCycles_CD();
++    ARM_DIRECT(cpu, AddCycles_CD());
+ }
+ 
+ void T_STRB_REG(ARM* cpu)
+ {
+     u32 addr = cpu->R[(cpu->CurInstr >> 3) & 0x7] + cpu->R[(cpu->CurInstr >> 6) & 0x7];
+-    cpu->DataWrite8(addr, cpu->R[cpu->CurInstr & 0x7]);
++    ARM_DIRECT(cpu, DataWrite8(addr, cpu->R[cpu->CurInstr & 0x7]));
+ 
+-    cpu->AddCycles_CD();
++    ARM_DIRECT(cpu, AddCycles_CD());
+ }
+ 
+ void T_LDR_REG(ARM* cpu)
+@@ -564,53 +564,53 @@ void T_LDR_REG(ARM* cpu)
+     u32 addr = cpu->R[(cpu->CurInstr >> 3) & 0x7] + cpu->R[(cpu->CurInstr >> 6) & 0x7];
+ 
+     u32 val;
+-    cpu->DataRead32(addr, &val);
++    ARM_DIRECT(cpu, DataRead32(addr, &val));
+     cpu->R[cpu->CurInstr & 0x7] = ROR(val, 8*(addr&0x3));
+ 
+-    cpu->AddCycles_CDI();
++    ARM_DIRECT(cpu, AddCycles_CDI());
+ }
+ 
+ void T_LDRB_REG(ARM* cpu)
+ {
+     u32 addr = cpu->R[(cpu->CurInstr >> 3) & 0x7] + cpu->R[(cpu->CurInstr >> 6) & 0x7];
+-    cpu->DataRead8(addr, &cpu->R[cpu->CurInstr & 0x7]);
++    ARM_DIRECT(cpu, DataRead8(addr, &cpu->R[cpu->CurInstr & 0x7]));
+ 
+-    cpu->AddCycles_CDI();
++    ARM_DIRECT(cpu, AddCycles_CDI());
+ }
+ 
+ 
+ void T_STRH_REG(ARM* cpu)
+ {
+     u32 addr = cpu->R[(cpu->CurInstr >> 3) & 0x7] + cpu->R[(cpu->CurInstr >> 6) & 0x7];
+-    cpu->DataWrite16(addr, cpu->R[cpu->CurInstr & 0x7]);
++    ARM_DIRECT(cpu, DataWrite16(addr, cpu->R[cpu->CurInstr & 0x7]));
+ 
+-    cpu->AddCycles_CD();
++    ARM_DIRECT(cpu, AddCycles_CD());
+ }
+ 
+ void T_LDRSB_REG(ARM* cpu)
+ {
+     u32 addr = cpu->R[(cpu->CurInstr >> 3) & 0x7] + cpu->R[(cpu->CurInstr >> 6) & 0x7];
+-    cpu->DataRead8(addr, &cpu->R[cpu->CurInstr & 0x7]);
++    ARM_DIRECT(cpu, DataRead8(addr, &cpu->R[cpu->CurInstr & 0x7]));
+     cpu->R[cpu->CurInstr & 0x7] = (s32)(s8)cpu->R[cpu->CurInstr & 0x7];
+ 
+-    cpu->AddCycles_CDI();
++    ARM_DIRECT(cpu, AddCycles_CDI());
+ }
+ 
+ void T_LDRH_REG(ARM* cpu)
+ {
+     u32 addr = cpu->R[(cpu->CurInstr >> 3) & 0x7] + cpu->R[(cpu->CurInstr >> 6) & 0x7];
+-    cpu->DataRead16(addr, &cpu->R[cpu->CurInstr & 0x7]);
++    ARM_DIRECT(cpu, DataRead16(addr, &cpu->R[cpu->CurInstr & 0x7]));
+ 
+-    cpu->AddCycles_CDI();
++    ARM_DIRECT(cpu, AddCycles_CDI());
+ }
+ 
+ void T_LDRSH_REG(ARM* cpu)
+ {
+     u32 addr = cpu->R[(cpu->CurInstr >> 3) & 0x7] + cpu->R[(cpu->CurInstr >> 6) & 0x7];
+-    cpu->DataRead16(addr, &cpu->R[cpu->CurInstr & 0x7]);
++    ARM_DIRECT(cpu, DataRead16(addr, &cpu->R[cpu->CurInstr & 0x7]));
+     cpu->R[cpu->CurInstr & 0x7] = (s32)(s16)cpu->R[cpu->CurInstr & 0x7];
+ 
+-    cpu->AddCycles_CDI();
++    ARM_DIRECT(cpu, AddCycles_CDI());
+ }
+ 
+ 
+@@ -619,8 +619,8 @@ void T_STR_IMM(ARM* cpu)
+     u32 offset = (cpu->CurInstr >> 4) & 0x7C;
+     offset += cpu->R[(cpu->CurInstr >> 3) & 0x7];
+ 
+-    cpu->DataWrite32(offset, cpu->R[cpu->CurInstr & 0x7]);
+-    cpu->AddCycles_CD();
++    ARM_DIRECT(cpu, DataWrite32(offset, cpu->R[cpu->CurInstr & 0x7]));
++    ARM_DIRECT(cpu, AddCycles_CD());
+ }
+ 
+ void T_LDR_IMM(ARM* cpu)
+@@ -629,9 +629,9 @@ void T_LDR_IMM(ARM* cpu)
+     offset += cpu->R[(cpu->CurInstr >> 3) & 0x7];
+ 
+     u32 val;
+-    cpu->DataRead32(offset, &val);
++    ARM_DIRECT(cpu, DataRead32(offset, &val));
+     cpu->R[cpu->CurInstr & 0x7] = ROR(val, 8*(offset&0x3));
+-    cpu->AddCycles_CDI();
++    ARM_DIRECT(cpu, AddCycles_CDI());
+ }
+ 
+ void T_STRB_IMM(ARM* cpu)
+@@ -639,8 +639,8 @@ void T_STRB_IMM(ARM* cpu)
+     u32 offset = (cpu->CurInstr >> 6) & 0x1F;
+     offset += cpu->R[(cpu->CurInstr >> 3) & 0x7];
+ 
+-    cpu->DataWrite8(offset, cpu->R[cpu->CurInstr & 0x7]);
+-    cpu->AddCycles_CD();
++    ARM_DIRECT(cpu, DataWrite8(offset, cpu->R[cpu->CurInstr & 0x7]));
++    ARM_DIRECT(cpu, AddCycles_CD());
+ }
+ 
+ void T_LDRB_IMM(ARM* cpu)
+@@ -648,8 +648,8 @@ void T_LDRB_IMM(ARM* cpu)
+     u32 offset = (cpu->CurInstr >> 6) & 0x1F;
+     offset += cpu->R[(cpu->CurInstr >> 3) & 0x7];
+ 
+-    cpu->DataRead8(offset, &cpu->R[cpu->CurInstr & 0x7]);
+-    cpu->AddCycles_CDI();
++    ARM_DIRECT(cpu, DataRead8(offset, &cpu->R[cpu->CurInstr & 0x7]));
++    ARM_DIRECT(cpu, AddCycles_CDI());
+ }
+ 
+ 
+@@ -658,8 +658,8 @@ void T_STRH_IMM(ARM* cpu)
+     u32 offset = (cpu->CurInstr >> 5) & 0x3E;
+     offset += cpu->R[(cpu->CurInstr >> 3) & 0x7];
+ 
+-    cpu->DataWrite16(offset, cpu->R[cpu->CurInstr & 0x7]);
+-    cpu->AddCycles_CD();
++    ARM_DIRECT(cpu, DataWrite16(offset, cpu->R[cpu->CurInstr & 0x7]));
++    ARM_DIRECT(cpu, AddCycles_CD());
+ }
+ 
+ void T_LDRH_IMM(ARM* cpu)
+@@ -667,8 +667,8 @@ void T_LDRH_IMM(ARM* cpu)
+     u32 offset = (cpu->CurInstr >> 5) & 0x3E;
+     offset += cpu->R[(cpu->CurInstr >> 3) & 0x7];
+ 
+-    cpu->DataRead16(offset, &cpu->R[cpu->CurInstr & 0x7]);
+-    cpu->AddCycles_CDI();
++    ARM_DIRECT(cpu, DataRead16(offset, &cpu->R[cpu->CurInstr & 0x7]));
++    ARM_DIRECT(cpu, AddCycles_CDI());
+ }
+ 
+ 
+@@ -677,8 +677,8 @@ void T_STR_SPREL(ARM* cpu)
+     u32 offset = (cpu->CurInstr << 2) & 0x3FC;
+     offset += cpu->R[13];
+ 
+-    cpu->DataWrite32(offset, cpu->R[(cpu->CurInstr >> 8) & 0x7]);
+-    cpu->AddCycles_CD();
++    ARM_DIRECT(cpu, DataWrite32(offset, cpu->R[(cpu->CurInstr >> 8) & 0x7]));
++    ARM_DIRECT(cpu, AddCycles_CD());
+ }
+ 
+ void T_LDR_SPREL(ARM* cpu)
+@@ -686,8 +686,8 @@ void T_LDR_SPREL(ARM* cpu)
+     u32 offset = (cpu->CurInstr << 2) & 0x3FC;
+     offset += cpu->R[13];
+ 
+-    cpu->DataRead32(offset, &cpu->R[(cpu->CurInstr >> 8) & 0x7]);
+-    cpu->AddCycles_CDI();
++    ARM_DIRECT(cpu, DataRead32(offset, &cpu->R[(cpu->CurInstr >> 8) & 0x7]));
++    ARM_DIRECT(cpu, AddCycles_CDI());
+ }
+ 
+ 
+@@ -705,7 +705,7 @@ void T_PUSH(ARM* cpu)
+         if (cpu->CurInstr & (1<<i))
+         {
+             if (first) cpu->DataWrite32 (base, cpu->R[i]);
+-            else       cpu->DataWrite32S(base, cpu->R[i]);
++            else       ARM_DIRECT(cpu, DataWrite32S(base, cpu->R[i]));
+             first = false;
+             base += 4;
+         }
+@@ -714,10 +714,10 @@ void T_PUSH(ARM* cpu)
+     if (cpu->CurInstr & (1<<8))
+     {
+         if (first) cpu->DataWrite32 (base, cpu->R[14]);
+-        else       cpu->DataWrite32S(base, cpu->R[14]);
++        else       ARM_DIRECT(cpu, DataWrite32S(base, cpu->R[14]));
+     }
+ 
+-    cpu->AddCycles_CD();
++    ARM_DIRECT(cpu, AddCycles_CD());
+ }
+ 
+ void T_POP(ARM* cpu)
+@@ -730,7 +730,7 @@ void T_POP(ARM* cpu)
+         if (cpu->CurInstr & (1<<i))
+         {
+             if (first) cpu->DataRead32 (base, &cpu->R[i]);
+-            else       cpu->DataRead32S(base, &cpu->R[i]);
++            else       ARM_DIRECT(cpu, DataRead32S(base, &cpu->R[i]));
+             first = false;
+             base += 4;
+         }
+@@ -740,14 +740,14 @@ void T_POP(ARM* cpu)
+     {
+         u32 pc;
+         if (first) cpu->DataRead32 (base, &pc);
+-        else       cpu->DataRead32S(base, &pc);
++        else       ARM_DIRECT(cpu, DataRead32S(base, &pc));
+         if (cpu->Num==1) pc |= 0x1;
+-        cpu->JumpTo(pc);
++        ARM_DIRECT(cpu, JumpTo(pc));
+         base += 4;
+     }
+ 
+     cpu->R[13] = base;
+-    cpu->AddCycles_CDI();
++    ARM_DIRECT(cpu, AddCycles_CDI());
+ }
+ 
+ void T_STMIA(ARM* cpu)
+@@ -760,7 +760,7 @@ void T_STMIA(ARM* cpu)
+         if (cpu->CurInstr & (1<<i))
+         {
+             if (first) cpu->DataWrite32 (base, cpu->R[i]);
+-            else       cpu->DataWrite32S(base, cpu->R[i]);
++            else       ARM_DIRECT(cpu, DataWrite32S(base, cpu->R[i]));
+             first = false;
+             base += 4;
+         }
+@@ -768,7 +768,7 @@ void T_STMIA(ARM* cpu)
+ 
+     // TODO: check "Rb included in Rlist" case
+     cpu->R[(cpu->CurInstr >> 8) & 0x7] = base;
+-    cpu->AddCycles_CD();
++    ARM_DIRECT(cpu, AddCycles_CD());
+ }
+ 
+ void T_LDMIA(ARM* cpu)
+@@ -781,7 +781,7 @@ void T_LDMIA(ARM* cpu)
+         if (cpu->CurInstr & (1<<i))
+         {
+             if (first) cpu->DataRead32 (base, &cpu->R[i]);
+-            else       cpu->DataRead32S(base, &cpu->R[i]);
++            else       ARM_DIRECT(cpu, DataRead32S(base, &cpu->R[i]));
+             first = false;
+             base += 4;
+         }
+@@ -790,7 +790,7 @@ void T_LDMIA(ARM* cpu)
+     if (!(cpu->CurInstr & (1<<((cpu->CurInstr >> 8) & 0x7))))
+         cpu->R[(cpu->CurInstr >> 8) & 0x7] = base;
+ 
+-    cpu->AddCycles_CDI();
++    ARM_DIRECT(cpu, AddCycles_CDI());
+ }
+ 
+ 
+diff --git a/src/NDS.cpp b/src/NDS.cpp
+index cd88ec2..19b6c2d 100644
+--- a/src/NDS.cpp
++++ b/src/NDS.cpp
+@@ -817,20 +817,22 @@ u64 NDS::NextTarget()
+ {
+     u64 minEvent = UINT64_MAX;
+ 
+-    u32 mask = SchedListMask;
+-    for (int i = 0; i < Event_MAX; i++)
++    // this and RunSystem run thousands of times per frame: look only at the events that are set
++    for (u32 mask = SchedListMask; mask; mask &= mask - 1)
+     {
+-        if (!mask) break;
+-        if (mask & 0x1)
+-        {
+-            if (SchedList[i].Timestamp < minEvent)
+-                minEvent = SchedList[i].Timestamp;
+-        }
+-
+-        mask >>= 1;
++        u64 t = SchedList[__builtin_ctz(mask)].Timestamp;
++        if (t < minEvent) minEvent = t;
+     }
+ 
+-    u64 max = SysTimestamp + kMaxIterationCycles;
++    // The processors take turns in short slices so that they can talk to each other. While one of them sleeps there is nobody
++    // to talk to, so the other one gets a longer slice; while both sleep, only an event can wake them.
++    s32 slice = kMaxIterationCycles;
++#ifdef __EMSCRIPTEN__
++    bool sleep9 = ARM9.Halted == 1 && !HaltInterrupted(0), sleep7 = ARM7.Halted == 1 && !HaltInterrupted(1);
++    if (sleep9 && sleep7) slice = 512;
++    else if (sleep9 || sleep7) slice = 192;
++#endif
++    u64 max = SysTimestamp + slice;
+ 
+     if (minEvent < max + kIterationCycleMargin)
+         return minEvent;
+@@ -842,24 +844,18 @@ void NDS::RunSystem(u64 timestamp)
+ {
+     SysTimestamp = timestamp;
+ 
+-    u32 mask = SchedListMask;
+-    for (int i = 0; i < Event_MAX; i++)
++    for (u32 mask = SchedListMask; mask; mask &= mask - 1)
+     {
+-        if (!mask) break;
+-        if (mask & 0x1)
+-        {
+-            SchedEvent& evt = SchedList[i];
++        int i = __builtin_ctz(mask);
++        SchedEvent& evt = SchedList[i];
+ 
+-            if (evt.Timestamp <= SysTimestamp)
+-            {
+-                SchedListMask &= ~(1<<i);
++        if (evt.Timestamp <= SysTimestamp)
++        {
++            SchedListMask &= ~(1<<i);
+ 
+-                EventFunc func = evt.Funcs[evt.FuncID];
+-                func(evt.That, evt.Param);
+-            }
++            EventFunc func = evt.Funcs[evt.FuncID];
++            func(evt.That, evt.Param);
+         }
+-
+-        mask >>= 1;
+     }
+ }
+ 

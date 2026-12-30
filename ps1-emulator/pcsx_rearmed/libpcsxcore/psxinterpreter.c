@@ -177,7 +177,12 @@ u32 intFakeFetch(u32 pc)
 
 }
 
-static u32 INT_ATTR fetchNoCache(psxRegisters *regs, const uintptr_t *memRLUT, u32 pc)
+#ifdef __EMSCRIPTEN__
+#define FETCH_INLINE inline __attribute__((always_inline))
+#else
+#define FETCH_INLINE
+#endif
+static FETCH_INLINE u32 INT_ATTR fetchNoCache(psxRegisters *regs, const uintptr_t *memRLUT, u32 pc)
 {
 	const u32 *code;
 	if (!psxm_lut((u8 **)&code, regs, pc & ~0x3, 0, memRLUT)) {
@@ -197,7 +202,7 @@ static struct cache_entry {
 	u32 data[4];
 } ICache[256];
 
-static u32 INT_ATTR fetchICache(psxRegisters *regs, const uintptr_t *memRLUT, u32 pc)
+static FETCH_INLINE u32 INT_ATTR fetchICache(psxRegisters *regs, const uintptr_t *memRLUT, u32 pc)
 {
 	// cached?
 	if (pc < 0xa0000000)
@@ -402,6 +407,72 @@ static void psxDoDelayBranch(psxRegisters *regs, u32 tar1, u32 code1) {
 	SysPrintf("Evil chained DS branches @ %08x %08x %08x\n", regs->pc, tar1, tar2);
 }
 
+#ifdef __EMSCRIPTEN__
+// Idle loops. A game often waits for the next frame in a tiny loop that only looks at a variable. If two passes
+// in a row leave every register the same and the loop does nothing but read RAM, nothing can change before the next
+// event, so the clock is moved right to it. Phones spend their battery on the game, not on the waiting.
+#define IDLE_MAX_OPS 12
+static struct { u32 pc; psxGPRRegs gpr; } idleSeen;
+
+static int idleIsRam(u32 a) {
+	a &= 0x1fffffff;
+	return a < 0x00800000 || (a >= 0x1f800000 && a < 0x1f800400) || (a >= 0x1fc00000 && a < 0x1fc80000);
+}
+
+static noinline int idleBodyIsQuiet(psxRegisters *regs, u32 from, u32 last)
+{
+	u32 val[32], known = ~0u, written = 0, pc;
+	memcpy(val, regs->GPR.r, sizeof(val));
+	// registers changed inside the loop are only known after the loop sets them to a constant
+	for (pc = from; pc <= last; pc += 4) {
+		u32 c = intFakeFetch(pc), op = c >> 26;
+		if (op == 0) written |= 1u << ((c >> 11) & 31);
+		else if (op >= 0x08 && op <= 0x26) written |= 1u << ((c >> 16) & 31);
+	}
+	known &= ~written | 1u;
+	for (pc = from; pc <= last; pc += 4) {
+		u32 c = intFakeFetch(pc), op = c >> 26, rs = (c >> 21) & 31, rt = (c >> 16) & 31, rd = (c >> 11) & 31, fn = c & 63;
+		int isEnd = pc == last - 4;          // the branch itself, its delay slot is the last one
+		if (op == 0) {
+			if (c == 0) continue;
+			if (!(fn <= 7 && fn != 1 && fn != 5) && !(fn >= 0x20 && fn <= 0x27) && fn != 0x2a && fn != 0x2b) return 0;
+			known &= ~(1u << rd);
+		}
+		else if (op == 0x0f) { val[rt] = c << 16; known |= 1u << rt; }
+		else if (op == 0x09 || op == 0x0d) {
+			if (known & (1u << rs)) { val[rt] = op == 0x09 ? val[rs] + (s16)c : (val[rs] | (c & 0xffff)); known |= 1u << rt; }
+			else known &= ~(1u << rt);
+		}
+		else if (op >= 0x08 && op <= 0x0e) known &= ~(1u << rt);
+		else if (op == 0x20 || op == 0x21 || op == 0x23 || op == 0x24 || op == 0x25) {
+			if (!(known & (1u << rs)) || !idleIsRam(val[rs] + (s16)c)) return 0;
+			known &= ~(1u << rt);
+		}
+		else if (isEnd && (op == 0x04 || op == 0x05 || op == 0x06 || op == 0x07 || op == 0x02 || (op == 0x01 && rt < 2))) continue;
+		else return 0;
+	}
+	return 1;
+}
+
+static noinline void idleCheck(psxRegisters *regs, u32 slot, u32 tar)
+{
+	u32 bits, next;
+	if (regs->dloadReg[0] | regs->dloadReg[1]) return;
+	if (idleSeen.pc != slot || memcmp(&idleSeen.gpr, &regs->GPR, sizeof(idleSeen.gpr))) {
+		idleSeen.pc = slot;
+		memcpy(&idleSeen.gpr, &regs->GPR, sizeof(idleSeen.gpr));
+		return;
+	}
+	if (!idleBodyIsQuiet(regs, tar, slot)) return;
+	next = regs->psxNextsCounter + regs->psxNextCounter;
+	for (bits = regs->interrupt; bits; bits &= bits - 1) {
+		u32 at = regs->event_cycles[__builtin_ctz(bits)];
+		if ((s32)(at - next) < 0) next = at;
+	}
+	if ((s32)(next - regs->cycle) > 0) regs->cycle = next;
+}
+#endif
+
 static void doBranch(psxRegisters *regs, u32 tar, enum R3000Abdt taken) {
 	u32 code, pc, pc_final;
 
@@ -433,6 +504,10 @@ static void doBranch(psxRegisters *regs, u32 tar, enum R3000Abdt taken) {
 		regs->pc = pc_final;
 	else
 		regs->CP0.n.Target = pc_final;
+#ifdef __EMSCRIPTEN__
+	if (taken == R3000A_BRANCH_TAKEN && pc - tar < IDLE_MAX_OPS * 4 && regs->branching == taken)
+		idleCheck(regs, pc, tar);
+#endif
 	regs->branching = 0;
 
 	psxBranchTest(regs);
@@ -1193,10 +1268,33 @@ static inline void execIbp(
 	psxBSC[regs->code >> 26](regs, regs->code);
 }
 
+#ifdef __EMSCRIPTEN__
+static inline __attribute__((always_inline)) void intLoop(
+	u32 (INT_ATTR *fetch)(struct psxRegisters *r, const uintptr_t *luts, u32 pc),
+	const uintptr_t *memRLUT, psxRegisters *regs)
+{
+	while (!regs->stop) {
+		u32 pc = regs->pc, code;
+		addCycle(regs);
+		dloadStep(regs);
+		regs->pc = pc + 4;
+		regs->code = code = fetch(regs, memRLUT, pc);
+		if (code == 0) { }
+		else if ((code >> 26) == 0) psxSPC[code & 63](regs, code);
+		else psxBSC[code >> 26](regs, code);
+	}
+}
+#endif
+
 static void intExecute(psxRegisters *regs) {
 	u32 (INT_ATTR *fetch)(struct psxRegisters *r, const uintptr_t *luts, u32 pc) =
 		regs->ptrs.intFetch;
 	const uintptr_t *memRLUT = regs->ptrs.memRLUT;
+#ifdef __EMSCRIPTEN__
+	// known fetch functions are in line here instead of a call through a pointer for every instruction
+	if (fetch == fetchNoCache) { intLoop(fetchNoCache, memRLUT, regs); return; }
+	if (fetch == fetchICache) { intLoop(fetchICache, memRLUT, regs); return; }
+#endif
 
 	while (!regs->stop)
 		execI_(fetch, memRLUT, regs);

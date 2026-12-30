@@ -1,4 +1,4 @@
-// Тонкая прослойка между страницей Toolster и ядром melonDS (само ядро не изменено). GPL-3.0-or-later.
+// Тонкая прослойка между страницей Toolster и ядром melonDS (правка ядра - patches/speed.patch). GPL-3.0-or-later.
 // Собирается build.sh рядом. Всё общение со страницей - через функции emu_*. Без потоков, без файлов, без сети.
 #include <emscripten.h>
 #include <cmath>
@@ -127,6 +127,36 @@ void DynamicLibrary_Unload(DynamicLibrary*) {}
 void* DynamicLibrary_LoadFunction(DynamicLibrary*, const char*) { return nullptr; }
 }
 
+// Обычный программный рендер, который умеет пропустить кадр. Захват экрана (игры с 3D на обоих экранах) рисуется всегда.
+class WebRenderer : public SoftRenderer {
+public:
+    explicit WebRenderer(melonDS::NDS& n) : SoftRenderer(n) {}
+    bool skip = false;          // этот кадр не рисуем
+    bool lazy = false;          // устройство не успевает: 3D считаем, только когда кадр точно понадобился
+    void DrawScanline(u32 line) override {
+        if (line == 0) { lineSkip = skip && !GPU.CaptureEnable; if (!lineSkip) { draw3D(); } }
+        if (!lineSkip) { SoftRenderer::DrawScanline(line); }
+    }
+    void DrawSprites(u32 line) override {
+        if (line == 0 || !lineSkip) { SoftRenderer::DrawSprites(line); }
+    }
+    void Start3DRendering() override {
+        if (pending) { lost = true; }      // прошлый кадр 3D так и не понадобился
+        pending = true;
+        if (!lazy) { draw3D(); }
+    }
+    void Reset() override { pending = lost = lineSkip = false; SoftRenderer::Reset(); }
+private:
+    bool pending = false, lost = false, lineSkip = false;
+    void draw3D() {
+        if (!pending) { return; }
+        pending = false;
+        if (lost) { GPU.GPU3D.RenderFrameIdentical = false; lost = false; }     // «такой же, как прошлый» - но прошлого у нас нет
+        Rend3D->RenderFrame();
+    }
+};
+static WebRenderer* web = nullptr;
+
 static void setClock() {
     time_t now = time(nullptr);
     tm* t = localtime(&now);
@@ -198,6 +228,9 @@ EMSCRIPTEN_KEEPALIVE int emu_load(u8* romPtr, size_t romSize, const u8* savePtr,
     fw.UpdateChecksums();
     args.Firmware = std::move(fw);
     nds = std::make_unique<NDS>(std::move(args), nullptr);
+    auto renderer = std::make_unique<WebRenderer>(*nds);
+    web = renderer.get();
+    nds->GPU.SetRenderer(std::move(renderer));
     nds->SetNDSCart(std::move(cart));
     if (saveSize) { nds->SetNDSSave(savePtr, saveSize); }
     audioRate = 0;
@@ -210,9 +243,11 @@ EMSCRIPTEN_KEEPALIVE void emu_unload() { nds.reset(); }
 EMSCRIPTEN_KEEPALIVE void emu_reset() { if (nds) { boot(); } }
 
 // Один кадр. keys: биты 0-9 A B Select Start Right Left Up Down R L, 10 X, 11 Y; 1 = нажата.
-// touchX < 0 - стилуса нет. draw = 0 - пропустить разбор звука при ускорении не нужно, звук отдаём всегда.
-EMSCRIPTEN_KEEPALIVE int emu_frame(u32 keys, int touchX, int touchY, double outRate, double speed) {
+// touchX < 0 - стилуса нет. draw: 1 - рисовать, 0 - пропустить картинку, 2 - рисовать, но следующий кадр может быть пропущен.
+EMSCRIPTEN_KEEPALIVE int emu_frame(u32 keys, int touchX, int touchY, double outRate, double speed, int draw) {
     if (!nds || stopped) { return 0; }
+    web->skip = !draw;
+    web->lazy = draw != 1;
     double rate = outRate / speed;
     if (audioRate == 0 || fabs(audioRate - rate) > rate * 0.05) {
         audioRate = rate;

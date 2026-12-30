@@ -817,20 +817,22 @@ u64 NDS::NextTarget()
 {
     u64 minEvent = UINT64_MAX;
 
-    u32 mask = SchedListMask;
-    for (int i = 0; i < Event_MAX; i++)
+    // this and RunSystem run thousands of times per frame: look only at the events that are set
+    for (u32 mask = SchedListMask; mask; mask &= mask - 1)
     {
-        if (!mask) break;
-        if (mask & 0x1)
-        {
-            if (SchedList[i].Timestamp < minEvent)
-                minEvent = SchedList[i].Timestamp;
-        }
-
-        mask >>= 1;
+        u64 t = SchedList[__builtin_ctz(mask)].Timestamp;
+        if (t < minEvent) minEvent = t;
     }
 
-    u64 max = SysTimestamp + kMaxIterationCycles;
+    // The processors take turns in short slices so that they can talk to each other. While one of them sleeps there is nobody
+    // to talk to, so the other one gets a longer slice; while both sleep, only an event can wake them.
+    s32 slice = kMaxIterationCycles;
+#ifdef __EMSCRIPTEN__
+    bool sleep9 = ARM9.Halted == 1 && !HaltInterrupted(0), sleep7 = ARM7.Halted == 1 && !HaltInterrupted(1);
+    if (sleep9 && sleep7) slice = 512;
+    else if (sleep9 || sleep7) slice = 192;
+#endif
+    u64 max = SysTimestamp + slice;
 
     if (minEvent < max + kIterationCycleMargin)
         return minEvent;
@@ -842,24 +844,18 @@ void NDS::RunSystem(u64 timestamp)
 {
     SysTimestamp = timestamp;
 
-    u32 mask = SchedListMask;
-    for (int i = 0; i < Event_MAX; i++)
+    for (u32 mask = SchedListMask; mask; mask &= mask - 1)
     {
-        if (!mask) break;
-        if (mask & 0x1)
+        int i = __builtin_ctz(mask);
+        SchedEvent& evt = SchedList[i];
+
+        if (evt.Timestamp <= SysTimestamp)
         {
-            SchedEvent& evt = SchedList[i];
+            SchedListMask &= ~(1<<i);
 
-            if (evt.Timestamp <= SysTimestamp)
-            {
-                SchedListMask &= ~(1<<i);
-
-                EventFunc func = evt.Funcs[evt.FuncID];
-                func(evt.That, evt.Param);
-            }
+            EventFunc func = evt.Funcs[evt.FuncID];
+            func(evt.That, evt.Param);
         }
-
-        mask >>= 1;
     }
 }
 

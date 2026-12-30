@@ -1,5 +1,5 @@
 /*
- * Small libretro host between the page and the PCSX ReARMed core (the core itself is not changed). GPL-2.0-or-later.
+ * Small libretro host between the page and the PCSX ReARMed core (changes to the core itself: patches/speed.patch). GPL-2.0-or-later.
  * Everything goes through the emu_* functions. No threads, no network; disc files are mounted by the worker under /disc.
  */
 #include <emscripten.h>
@@ -24,6 +24,7 @@ static enum retro_pixel_format format = RETRO_PIXEL_FORMAT_0RGB1555;
 static uint32_t buttons;
 static int16_t sticks[2][2];
 static bool ready, loaded, skipVideo;
+static retro_audio_buffer_status_callback_t audioStatus;     /* the core skips drawing when told that sound is running out */
 static int rumble;
 static struct retro_disk_control_ext_callback disk;
 static bool hasDisk;
@@ -37,6 +38,8 @@ static const char *option(const char *key) {
 	if (!strcmp(key, "pcsx_rearmed_show_overscan")) { return "disabled"; }
 	if (!strcmp(key, "pcsx_rearmed_rgb32_output")) { return "enabled"; }
 	if (!strcmp(key, "pcsx_rearmed_vibration")) { return "enabled"; }
+	if (!strcmp(key, "pcsx_rearmed_frameskip_type")) { return "auto"; }
+	if (!strcmp(key, "pcsx_rearmed_frameskip_interval")) { return "4"; }
 	return NULL;                          /* the core uses its default */
 }
 
@@ -61,6 +64,7 @@ static bool onEnv(unsigned cmd, void *data) {
 	}
 	case RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE: *(bool *) data = false; return true;
 	case RETRO_ENVIRONMENT_GET_INPUT_BITMASKS: return true;
+	case RETRO_ENVIRONMENT_SET_AUDIO_BUFFER_STATUS_CALLBACK: audioStatus = data ? ((struct retro_audio_buffer_status_callback *) data)->callback : NULL; return true;
 	case RETRO_ENVIRONMENT_GET_RUMBLE_INTERFACE: ((struct retro_rumble_interface *) data)->set_rumble_state = onRumble; return true;
 	case RETRO_ENVIRONMENT_GET_DISK_CONTROL_INTERFACE_VERSION: *(unsigned *) data = 1; return true;
 	case RETRO_ENVIRONMENT_SET_DISK_CONTROL_EXT_INTERFACE: disk = *(struct retro_disk_control_ext_callback *) data; hasDisk = true; return true;
@@ -183,12 +187,13 @@ EMSCRIPTEN_KEEPALIVE int emu_load(const char *path, const uint8_t *save, size_t 
 
 EMSCRIPTEN_KEEPALIVE void emu_reset(void) { if (loaded) { retro_reset(); } }
 
-/* keys: bits of RETRO_DEVICE_ID_JOYPAD_*. sticks: -32767..32767. draw = 0 skips picture conversion. */
+/* keys: bits of RETRO_DEVICE_ID_JOYPAD_*. sticks: -32767..32767. draw = 0 skips drawing. */
 EMSCRIPTEN_KEEPALIVE int emu_frame(uint32_t keys, int lx, int ly, int rx, int ry, double rate, double speed, int draw) {
 	if (!loaded) { return 0; }
 	buttons = keys;
 	sticks[0][0] = lx; sticks[0][1] = ly; sticks[1][0] = rx; sticks[1][1] = ry;
 	skipVideo = !draw;
+	if (audioStatus) { audioStatus(true, draw ? 50 : 0, !draw); }
 	retro_run();
 	return resample(rate / speed);
 }

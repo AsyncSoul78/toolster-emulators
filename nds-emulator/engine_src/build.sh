@@ -1,5 +1,5 @@
 #!/bin/bash
-# Сборка движка: melonDS (GPL-3.0, без правок) + emu_wrap.cpp -> emu.js + emu.wasm. Без потоков, без JIT и OpenGL.
+# Сборка движка: melonDS (GPL-3.0, коммит 068ef39, наложена правка patches/speed.patch: git apply) + emu_wrap.cpp -> emu.js + emu.wasm. Без потоков, без JIT и OpenGL.
 # build.sh <папка melonDS> <папка emsdk/upstream/emscripten 3.1.74> <папка вывода> [уровень, по умолчанию -O3 -flto -msimd128]
 set -e
 HERE="$(cygpath -m "$(cd "$(dirname "$0")" && pwd)")"; M="$(cygpath -m "$(cd "$1" && pwd)")/src"; EM="$2"; mkdir -p "$3"; OUT="$(cygpath -m "$(cd "$3" && pwd)")"; OPT="${4:--O3 -flto -msimd128}"; O="$OUT/obj"; mkdir -p "$O"

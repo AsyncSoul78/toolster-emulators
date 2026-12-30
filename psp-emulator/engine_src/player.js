@@ -110,6 +110,8 @@
     function ini(o) {
         return '[General]\nFirstRun = False\nCheckForNewVersion = False\nCurrentDirectory = ' + GAMES + '\nForceLagSync2 = True\nIgnoreBadMemAccess = True\nEnableStateUndo = False\n' +
             '[CPU]\nFastMemoryAccess = True\n[Graphics]\nFullScreen = False\nDisplayRefreshRate = 60\nVerticalSync = True\nInternalResolution = ' + o.detail + '\niShowStatusFlags = 0\n' +
+            // A phone that cannot keep up skips pictures, not the game itself.
+            (o.skip ? 'FrameSkip = 2\nAutoFrameSkip = True\n' : '') +
             '[Sound]\nEnable = True\nAudioBufferSize = 1024\nFillAudioGaps = True\nGameVolume = ' + o.volume + '\n[Control]\nShowTouchControls = False\n' +
             '[SystemParam]\nNickName = Player\nPSPModel = 1\niLanguage = ' + o.lang + '\nLanguage = ' + o.lang + '\nButtonPreference = 1\n';
     }

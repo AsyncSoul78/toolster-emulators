@@ -699,6 +699,18 @@ void ARMv5::Execute()
             }
 
             // TODO optimize this shit!!!
+#ifdef __EMSCRIPTEN__
+            if (IdleLoop)
+            {
+                IdleLoop = 0;
+                if (!Halted && !IRQ)
+                {
+                    NDS.ARM9Timestamp = std::max(NDS.ARM9Timestamp + Cycles, NDS.ARM9Target);
+                    Cycles = 0;
+                    break;
+                }
+            }
+#endif
             if (Halted)
             {
                 if (Halted == 1 && NDS.ARM9Timestamp < NDS.ARM9Target)
@@ -833,6 +845,18 @@ void ARMv4::Execute()
             }
 
             // TODO optimize this shit!!!
+#ifdef __EMSCRIPTEN__
+            if (IdleLoop)
+            {
+                IdleLoop = 0;
+                if (!Halted && !IRQ)
+                {
+                    NDS.ARM7Timestamp = std::max(NDS.ARM7Timestamp + Cycles, NDS.ARM7Target);
+                    Cycles = 0;
+                    break;
+                }
+            }
+#endif
             if (Halted)
             {
                 if (Halted == 1 && NDS.ARM7Timestamp < NDS.ARM7Target)

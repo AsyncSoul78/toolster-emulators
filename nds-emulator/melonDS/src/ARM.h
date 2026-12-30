@@ -20,6 +20,7 @@
 #define ARM_H
 
 #include <algorithm>
+#include <cstring>
 #include <optional>
 
 #include "types.h"
@@ -164,6 +165,21 @@ public:
         };
         u32 StopExecution;
     };
+
+#ifdef __EMSCRIPTEN__
+    // Idle loops for the interpreter (the JIT has its own check). A short backward jump that finds every register just as
+    // the previous pass left it means the program is waiting: the rest of this time slice is skipped.
+    u32 IdleSeenPC = 0;
+    u32 IdleSeenR[16] = {};
+    void CheckIdle(s32 offset)
+    {
+        if (offset >= 0 || offset < -40) return;
+        if (IdleSeenPC == R[15] && IdleSeenR[15] == CPSR && !memcmp(IdleSeenR, R, 15*4)) { IdleLoop = 1; return; }
+        IdleSeenPC = R[15];
+        memcpy(IdleSeenR, R, 15*4);
+        IdleSeenR[15] = CPSR;
+    }
+#endif
 
     u32 CodeRegion;
     s32 CodeCycles;
@@ -422,6 +438,9 @@ protected:
     void BusWrite16(u32 addr, u16 val) override;
     void BusWrite32(u32 addr, u32 val) override;
 };
+
+// The interpreter calls these for every instruction. A virtual call is an indirect call, and those are slow in WebAssembly.
+#define ARM_DIRECT(cpu, call) ((cpu)->Num ? static_cast<ARMv4*>(cpu)->ARMv4::call : static_cast<ARMv5*>(cpu)->ARMv5::call)
 
 namespace ARMInterpreter
 {
