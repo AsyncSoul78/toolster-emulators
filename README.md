@@ -12,6 +12,7 @@ site are built from exactly this code.
 | `nes-emulator` | [NES emulator](https://toolster.net/nes_emulator) | [Nestopia JG](https://gitlab.com/jgemu/nestopia), commit `2585fdf939855d7190b8e598053854fb06372cac`, with one change (already applied here, listed in `engine_src/patches/flush.patch`) | GPL-2.0-or-later |
 | `snes-emulator` | [SNES emulator](https://toolster.net/snes_emulator) | [bsnes-jg](https://gitlab.com/jgemu/bsnes), commit `b246dab0e728e59e2464aea4abd4b244eec01b12`, with one change (already applied here, listed in `engine_src/patches/power.patch`) | GPL-3.0 |
 | `sega-emulator` | [Sega emulator](https://toolster.net/sega_emulator) | [jgenesis](https://github.com/jsgroth/jgenesis), commit `67edf1f29f378ed2099062323ea7778586481011`, with one change (already applied here, listed in `engine_src/patches/web.patch`) | GPL-3.0 |
+| `c64-emulator` | [C64 emulator](https://toolster.net/c64_emulator) | [VirtualC64](https://github.com/dirkwhoffmann/virtualc64) core, commit `45ea3e67864654a24b070ee6b77a40e18c923b4d`, with our change (already applied here, listed in `engine_src/patches/core.patch`), and the free [C64 ROMs](https://github.com/NCodeGroup/c64-roms) v0.34.0 | GPL-3.0-or-later |
 
 ## Building
 
@@ -46,6 +47,15 @@ cd ../snes-emulator
 bash engine_src/build.sh bsnes <emsdk>/upstream/emscripten out
 ```
 
+### C64
+
+Emscripten 3.1.74 and Python 3:
+
+```
+cd c64-emulator
+python engine_src/build.py virtualc64/VCCore <emsdk>/upstream/emscripten out
+```
+
 ### Sega
 
 Rust (stable) with the `wasm32-unknown-unknown` target, and clang for one C library (`CC_wasm32_unknown_unknown`, `AR_wasm32_unknown_unknown`):
@@ -70,6 +80,6 @@ bash psp-emulator/build.sh ppsspp-wasm
 
 ## Not included
 
-No games, console BIOS files or firmware dumps. The Nintendo DS engine uses the free BIOS replacement that comes with melonDS.
+No games, console BIOS files or firmware dumps. The Nintendo DS engine uses the free BIOS replacement that comes with melonDS, the C64 engine uses the free C64 ROMs.
 
-These projects are not affiliated with Nintendo, Sony, Sega or with the authors of the original emulators.
+These projects are not affiliated with Nintendo, Sony, Sega, Commodore or with the authors of the original emulators.

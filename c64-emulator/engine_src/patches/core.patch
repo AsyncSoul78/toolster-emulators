@@ -1,0 +1,95 @@
+diff --git a/VCCore/Infrastructure/Emulator.cpp b/VCCore/Infrastructure/Emulator.cpp
+index 40667cb..4bc42f7 100644
+--- a/VCCore/Infrastructure/Emulator.cpp
++++ b/VCCore/Infrastructure/Emulator.cpp
+@@ -548,6 +548,15 @@ Emulator::send(const Command &cmd, const string &str)
+     return future;
+ }
+ 
++bool
++Emulator::stepFrame()
++{
++    update();
++    if (!isRunning()) return false;
++    try { computeFrame(); } catch (StateChangeException &exc) { switchState((ExecState)exc.payload); return false; }
++    return true;
++}
++
+ void
+ Emulator::call(const std::function<void()> &fn)
+ {
+@@ -574,7 +583,9 @@ Emulator::callAsync(std::function<void()> fn, CmdQueue::Completion done)
+ void
+ Emulator::sendAndWait(const Command &cmd, const string &str)
+ {
+-    // Refuse to wait if the command would never be carried out
++    // toolster: no threads, the command is carried out right here
++    { auto done = send(cmd, str); update(); done.get(); return; }
++
+     if (isEmulatorThread()) {
+         throw CoreError(CoreError::NOT_LAUNCHED, "The emulator thread cannot wait for itself.");
+     }
+diff --git a/VCCore/Infrastructure/Emulator.h b/VCCore/Infrastructure/Emulator.h
+index 453e047..26a73a8 100644
+--- a/VCCore/Infrastructure/Emulator.h
++++ b/VCCore/Infrastructure/Emulator.h
+@@ -57,6 +57,9 @@ private:
+ 
+ public:
+ 
++    // toolster: computes one frame on the calling thread
++    bool stepFrame();
++
+     Emulator();
+     ~Emulator();
+ 
+diff --git a/VCCore/corelib/Thread.cpp b/VCCore/corelib/Thread.cpp
+index 2a2510b..abb9a5d 100644
+--- a/VCCore/corelib/Thread.cpp
++++ b/VCCore/corelib/Thread.cpp
+@@ -28,7 +28,7 @@ Thread::launch()
+     assert(!isInitialized());
+ 
+     // Start the thread and enter the main function
+-    thread = std::thread(&Thread::runLoop, this);
++    initialize();  // toolster: no threads
+ 
+     // Wait until the thread is fully initialized
+     initLatch.wait();
+diff --git a/VCCore/corelib/Thread.h b/VCCore/corelib/Thread.h
+index 3b8c50f..3669a88 100644
+--- a/VCCore/corelib/Thread.h
++++ b/VCCore/corelib/Thread.h
+@@ -94,7 +94,7 @@ public:
+     const char *objectName() const override { return "Thread"; }
+ 
+     // Checks the launch state
+-    bool isLaunched() const { return thread.joinable(); }
++    bool isLaunched() const { return isInitialized(); }  // toolster: no threads
+ 
+ protected:
+ 
+@@ -114,8 +114,8 @@ public:
+ public:
+ 
+     // Returns true if this functions is called inside or outside the emulator thread
+-    bool isEmulatorThread() const { return std::this_thread::get_id() == thread.get_id(); }
+-    bool isUserThread() const { return std::this_thread::get_id() != thread.get_id(); }
++    bool isEmulatorThread() const { return true; }  // toolster: no threads
++    bool isUserThread() const { return true; }  // toolster: no threads
+     
+     // Performs a state change
+     void switchState(ExecState newState);
+diff --git a/VCCore/vcconfig.h b/VCCore/vcconfig.h
+index 45133df..55be3e4 100644
+--- a/VCCore/vcconfig.h
++++ b/VCCore/vcconfig.h
+@@ -60,7 +60,7 @@ static constexpr int SNP_BETA       = 1;
+ // Execution settings
+ //
+ 
+-static constexpr int RUN_AHEAD_FRAMES   = 7; // Maximum number of run-ahead frames
++static constexpr int RUN_AHEAD_FRAMES   = 0; // Maximum number of run-ahead frames
+ static constexpr int RUN_BEHIND_FRAMES  = 6; // Maximum number of run-behind frames
+ 
+ 
