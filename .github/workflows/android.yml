@@ -22,7 +22,6 @@ jobs:
     timeout-minutes: 300
     env:
       KW_RELEASE: "1"
-      KW_SMP: "1"
     steps:
       - uses: actions/checkout@v4
         with: { repository: "${{ env.SOURCE }}", ref: "${{ env.COMMIT }}", persist-credentials: false }
@@ -68,7 +67,9 @@ jobs:
         run: gl/wasm/build.sh
       - name: Build the android kernel and its bundle
         env: { KW_BUILD: vendor/build-android, KW_EXTRA_CONFIG: android.config }
-        run: for s in kernel smp datadisk base; do kernel/build.sh $s; done
+        run: |
+          for s in datadisk kernel smp; do kernel/build.sh $s; done
+          KW_SMP=1 kernel/build.sh base
       - name: Collect
         run: |
           mkdir out
