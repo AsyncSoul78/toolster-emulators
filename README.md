@@ -15,6 +15,7 @@ site are built from exactly this code.
 | `c64-emulator` | [C64 emulator](https://toolster.net/c64_emulator) | [VirtualC64](https://github.com/dirkwhoffmann/virtualc64) core, commit `45ea3e67864654a24b070ee6b77a40e18c923b4d`, with our change (already applied here, listed in `engine_src/patches/core.patch`), and the free [C64 ROMs](https://github.com/NCodeGroup/c64-roms) v0.34.0 | GPL-3.0-or-later |
 | `zx-spectrum-emulator` | [ZX Spectrum emulator](https://toolster.net/zx_spectrum_emulator) | [Fuse](http://fuse-emulator.sourceforge.net) 1.6.0 and libspectrum in the form of [fuse-libretro](https://github.com/libretro/fuse-libretro), commit `17dc5532aa29448a764a922a1b99f57d5e308dde`, unmodified | GPL-3.0 |
 | `dos-emulator` | [DOS emulator](https://toolster.net/dos_emulator) | [DOSBox Pure](https://codeberg.org/schelling/dosbox-pure), commit `9f829672`, with our changes (already applied here, listed in `engine_src/patch.py`) | GPL-2.0-or-later |
+| `amiga-emulator` | [Amiga emulator](https://toolster.net/amiga_emulator) | [PUAE](https://github.com/libretro/libretro-uae), commit `5f08f5b3f54f30417d88485f37a9bccb2cb2201c`, with our changes (already applied here, listed in `engine_src/patch.py`), and the free [AROS](https://github.com/aros-development-team/AROS) system ROM of 20 August 2026 | GPL-2.0, ROM: APL-1.1 |
 
 ## Building
 
@@ -106,3 +107,12 @@ bash psp-emulator/build.sh ppsspp-wasm
 No games, console BIOS files or firmware dumps. The Nintendo DS engine uses the free BIOS replacement that comes with melonDS, the C64 engine uses the free C64 ROMs.
 
 These projects are not affiliated with Nintendo, Sony, Sega, Commodore, Amstrad, Sinclair or with the authors of the original emulators.
+
+### Amiga
+
+Python 3 and the same Emscripten:
+
+```
+cd amiga-emulator
+REL=1 python engine_src/build.py puae <emsdk>/upstream/emscripten out
+```
