@@ -76,6 +76,7 @@ API int emu_load(const char* path) {                                // пуст�
 	retro_init();
 	retro_game_info g = { path, nullptr, 0, nullptr };
 	if (!retro_load_game(*path ? &g : nullptr)) { return -1; }
+	for (int i = 0; i < 2; ++i) { retro_set_controller_port_device(i, RETRO_DEVICE_JOYPAD); }   // без этого ядро кнопки пульта не читает
 	retro_system_av_info av; retro_get_system_av_info(&av); setAv(&av);
 	return 0;
 }
