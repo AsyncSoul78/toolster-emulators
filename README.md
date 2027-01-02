@@ -7,6 +7,7 @@ site are built from exactly this code.
 | Folder | Page | Based on | Licence |
 |---|---|---|---|
 | `nds-emulator` | [Nintendo DS emulator](https://toolster.net/nds_emulator) | [melonDS](https://github.com/melonDS-emu/melonDS), commit `068ef39083b4983819ee4ee25c748ff4be59f049`, with our speed changes (already applied here, listed in `engine_src/patches/speed.patch`) | GPL-3.0-or-later |
+| `3ds-emulator` | [Nintendo 3DS emulator](https://toolster.net/3ds_emulator) | [Azahar](https://github.com/azahar-emu/azahar), commit `11eceda5e0e682a1f44e396bf954a1b9137097ca`, in the browser port [GAEMBOY 3DS Web](https://github.com/LetLutraCook/gaemboy-3ds-web), commit `280169363949daf7336c127121efa9059a1eea0b`, with our changes (`3ds-emulator/scripts`); console keys and certificates removed | GPL-3.0-or-later |
 | `psp-emulator` | [PSP emulator](https://toolster.net/psp_emulator) | [PPSSPP](https://github.com/hrydgard/ppsspp) in the [ppsspp-wasm](https://github.com/root-hunter/ppsspp-wasm) port, commit `4d0564bc687b86d2f88e132d79ea118e290b004b`, with `patches/toolster.patch` | GPL-3.0 |
 | `ps1-emulator` | [PS1 emulator](https://toolster.net/ps1_emulator) | [PCSX ReARMed](https://github.com/libretro/pcsx_rearmed), commit `e18c57469424764a191275868fa292da5899cb42`, with our speed changes (already applied here, listed in `engine_src/patches/speed.patch`) | GPL-2.0-or-later |
 | `nes-emulator` | [NES emulator](https://toolster.net/nes_emulator) | [Nestopia JG](https://gitlab.com/jgemu/nestopia), commit `2585fdf939855d7190b8e598053854fb06372cac`, with one change (already applied here, listed in `engine_src/patches/flush.patch`) | GPL-2.0-or-later |
@@ -89,6 +90,18 @@ Rust (stable) with the `wasm32-unknown-unknown` target, and clang for one C libr
 cd sega-emulator
 bash engine_src/build.sh "$PWD/out"
 ```
+
+### Nintendo 3DS
+
+The engine source is kept as an archive in [Releases](https://github.com/AsyncSoul78/toolster-emulators/releases/tag/3ds-emulator-1):
+the tree with all needed submodules and every change already applied. Unpack it and run `3ds-emulator/build.sh` (Emscripten 7.0.1, CMake, Ninja):
+
+```
+tar xf azahar-source.tar.xz
+EMSDK=/path/to/emsdk bash 3ds-emulator/build.sh azahar out
+```
+
+`engine_src/player.js` is the frame on the page, `worker.js` is the thread that runs the engine. No console keys, certificates or system files are included.
 
 ### PSP
 
