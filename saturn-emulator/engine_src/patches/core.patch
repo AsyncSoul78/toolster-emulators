@@ -1,0 +1,60 @@
+diff --git a/disc.c b/disc.c
+index cb17b98..c18d083 100644
+--- a/disc.c
++++ b/disc.c
+@@ -317,7 +317,7 @@ static bool IsSaturnDisc( const uint8_t* sa32k )
+ 		const sha256_digest h = sha256(&sa32k[0x100], 0xD00);
+ 
+ 		if(!sha256_digest_eq(&h, &saturn_disc_hash))
+-			return false;
++			log_cb(RETRO_LOG_INFO, "No usual start-up code on the disc.\n");
+ 	}
+ 
+ 	if(memcmp(&sa32k[0], "SEGA SEGASATURN ", 16))
+@@ -683,6 +683,17 @@ void disc_cleanup(void)
+ 	g_current_disc = 0;
+ }
+ 
++bool DiscIsSaturn(void)
++{
++	static uint8_t buf[2048 * 16];
++	size_t ci;
++
++	for(ci = 0; ci < num_discs; ci++)
++		if(CDIF_ReadSector(disc_cdif[ci], &buf[0], 0, 16) == 0x1 && IsSaturnDisc(&buf[0]))
++			return true;
++	return false;
++}
++
+ bool DetectRegion( unsigned* region )
+ {
+ 	// 32 KiB scratch buffer. Was a std::vector<uint8_t> (and before
+diff --git a/libretro.c b/libretro.c
+index a84cd46..67358ac 100644
+--- a/libretro.c
++++ b/libretro.c
+@@ -1582,6 +1582,7 @@ void retro_run(void)
+     * semantics: surface/LineWidths NULL, InterlaceOn/Field/skip
+     * false, sizes/cycles 0. */
+    EmulateSpecStruct spec = {0};
++   spec.skip = current_frame_is_sim;
+    /* The frontend's buffer when it lends one, else the core's own. */
+    MDFN_Surface *frame_surf = acquire_lent_surface(linevisfirst);
+    const bool lent          = (frame_surf != NULL);
+diff --git a/mednafen/ss/vdp2_render.c b/mednafen/ss/vdp2_render.c
+index df034bc..1e243c6 100644
+--- a/mednafen/ss/vdp2_render.c
++++ b/mednafen/ss/vdp2_render.c
+@@ -5856,6 +5856,12 @@ static NO_INLINE void DrawLine(const uint16_t line, const uint16_t vdp2_line, co
+ //
+ static INLINE void DrawLineCommand(const uint16_t out_line, const uint16_t vdp2_line, const bool field)
+ {
++ if(MDFN_UNLIKELY(espec->skip && ActiveArea && !espec->InterlaceOn && !Upscale))
++ {
++  espec->LineWidths[out_line] = ((HRes & 0x1) ? 352 : 320) << ((HRes & 0x2) >> 1);
++  return;
++ }
++
+  if(MDFN_UNLIKELY(ConsumerDeinterlaceMode == VDP2_DEINT_PROGRESSIVE && espec && espec->InterlaceOn))
+  {
+   const unsigned f = (unsigned)field & 1U;

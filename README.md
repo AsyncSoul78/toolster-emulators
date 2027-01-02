@@ -16,6 +16,7 @@ site are built from exactly this code.
 | `zx-spectrum-emulator` | [ZX Spectrum emulator](https://toolster.net/zx_spectrum_emulator) | [Fuse](http://fuse-emulator.sourceforge.net) 1.6.0 and libspectrum in the form of [fuse-libretro](https://github.com/libretro/fuse-libretro), commit `17dc5532aa29448a764a922a1b99f57d5e308dde`, unmodified | GPL-3.0 |
 | `dos-emulator` | [DOS emulator](https://toolster.net/dos_emulator) | [DOSBox Pure](https://codeberg.org/schelling/dosbox-pure), commit `9f829672`, with our changes (already applied here, listed in `engine_src/patch.py`) | GPL-2.0-or-later |
 | `amiga-emulator` | [Amiga emulator](https://toolster.net/amiga_emulator) | [PUAE](https://github.com/libretro/libretro-uae), commit `5f08f5b3f54f30417d88485f37a9bccb2cb2201c`, with our changes (already applied here, listed in `engine_src/patch.py`), and the free [AROS](https://github.com/aros-development-team/AROS) system ROM of 20 August 2026 | GPL-2.0, ROM: APL-1.1 |
+| `saturn-emulator` | [Sega Saturn emulator](https://toolster.net/saturn_emulator) | [Beetle Saturn](https://github.com/libretro/beetle-saturn-libretro), commit `49005753c8061ace6709736aefc0a775e45ec335`, with our change (already applied here, listed in `engine_src/patches/core.patch`), and two free start programs: [saturn-bios](https://github.com/cheviman/saturn-bios) v0.2.1 and [SaturnOpenBios](https://github.com/viruztt/saturn-open-bios) v0.1.0 | GPL-2.0-or-later |
 
 ## Building
 
@@ -116,3 +117,16 @@ Python 3 and the same Emscripten:
 cd amiga-emulator
 REL=1 python engine_src/build.py puae <emsdk>/upstream/emscripten out
 ```
+
+### Sega Saturn
+
+Emscripten 6.0.12 and make:
+
+```
+cd saturn-emulator
+bash engine_src/build.sh beetle-saturn <emsdk>/upstream/emscripten out
+```
+
+`emu.bin` on the site is `emu.wasm` compressed with gzip. `boot1.bin` and `boot2.bin` are the released files of the two start
+programs (`saturn-bios-headless.bin` and `boot.rom`) without the empty tail, compressed the same way; how to build them is in
+`saturn-bios/README.md` and `saturn-open-bios/README.md`.
