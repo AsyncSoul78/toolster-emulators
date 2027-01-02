@@ -1,0 +1,614 @@
+diff --git a/Source/Core/Common/ChunkFile.h b/Source/Core/Common/ChunkFile.h
+index 7ae4d7e..c5efd91 100644
+--- a/Source/Core/Common/ChunkFile.h
++++ b/Source/Core/Common/ChunkFile.h
+@@ -49,6 +49,8 @@ private:
+   u8** m_ptr_current;
+   u8* m_ptr_end;
+   Mode m_mode;
++  void* m_stream_context = nullptr;
++  bool (*m_stream)(void*, void*, u32) = nullptr;
+ 
+ public:
+   PointerWrap(u8** ptr, size_t size, Mode mode)
+@@ -56,6 +58,13 @@ public:
+   {
+   }
+ 
++  PointerWrap(void* context, bool (*stream)(void*, void*, u32), Mode mode)
++      : m_ptr_current(nullptr), m_ptr_end(nullptr), m_mode(mode),
++        m_stream_context(context), m_stream(stream)
++  {
++  }
++
++  bool IsStreaming() const { return m_stream != nullptr; }
+   void SetMeasureMode() { m_mode = Mode::Measure; }
+   void SetVerifyMode() { m_mode = Mode::Verify; }
+   bool IsReadMode() const { return m_mode == Mode::Read; }
+@@ -219,6 +228,11 @@ public:
+   // and deal with the pointer returned from this function themself.
+   [[nodiscard]] u8* DoExternal(u32& count)
+   {
++    if (IsStreaming())
++    {
++      SetMeasureMode();
++      return nullptr;
++    }
+     Do(count);
+     u8* current = *m_ptr_current;
+     *m_ptr_current += count;
+@@ -235,6 +249,11 @@ public:
+   // want a non-zero value there.
+   [[nodiscard]] u8* ReserveU32()
+   {
++    if (IsStreaming())
++    {
++      SetMeasureMode();
++      return nullptr;
++    }
+     u32 temp = 0;
+     u8* previous_pointer = *m_ptr_current;
+     Do(temp);
+@@ -361,6 +380,12 @@ private:
+ 
+   DOLPHIN_FORCE_INLINE void DoVoid(void* data, u32 size)
+   {
++    if (IsStreaming())
++    {
++      if (!IsMeasureMode() && !m_stream(m_stream_context, data, size))
++        SetMeasureMode();
++      return;
++    }
+     if (!IsMeasureMode() && (*m_ptr_current + size) > m_ptr_end)
+     {
+       // trying to read/write past the end of the buffer, prevent this
+diff --git a/Source/Core/Common/LazyMemoryRegionBitSet.cpp b/Source/Core/Common/LazyMemoryRegionBitSet.cpp
+index 89f707d..5315eda 100644
+--- a/Source/Core/Common/LazyMemoryRegionBitSet.cpp
++++ b/Source/Core/Common/LazyMemoryRegionBitSet.cpp
+@@ -10,8 +10,47 @@
+ 
+ namespace Common
+ {
+-LazyMemoryRegionBitSet::LazyMemoryRegionBitSet(size_t bits) : m_bits(bits), m_valid(Create(bits))
++size_t LazyMemoryRegionBitSet::FoldedSize(size_t bits)
+ {
++#ifdef __EMSCRIPTEN__
++  constexpr size_t FOLD_ABOVE = size_t(1) << 28;  // fold bit sets larger than 32 MiB
++  constexpr size_t FOLDED_BITS = size_t(1) << 24; // to 2 MiB: one bit per word of a 64 MiB window
++  if (bits > FOLD_ABOVE)
++    return FOLDED_BITS;
++#endif
++  return bits;
++}
++
++LazyMemoryRegionBitSet::LazyMemoryRegionBitSet(size_t bits)
++    : m_fold_mask(FoldedSize(bits) != bits ? FoldedSize(bits) - 1 : ~size_t(0)),
++      m_bits(FoldedSize(bits)), m_valid(Create(FoldedSize(bits)))
++{
++}
++
++template <typename F>
++void LazyMemoryRegionBitSet::ForFolded(size_t bits_start, size_t bits_end, F f)
++{
++  if (m_fold_mask == ~size_t(0))
++    return f(bits_start, bits_end);
++  if (bits_start >= bits_end)
++    return;
++  if (bits_end - bits_start >= m_bits)
++    return f(0, m_bits);
++  const size_t s = bits_start & m_fold_mask, e = ((bits_end - 1) & m_fold_mask) + 1;
++  if (s < e)
++    return f(s, e);
++  f(s, m_bits);
++  f(0, e);
++}
++
++void LazyMemoryRegionBitSet::SetBits(size_t bits_start, size_t bits_end)
++{
++  ForFolded(bits_start, bits_end, [this](size_t s, size_t e) { SetBitsRaw(s, e); });
++}
++
++void LazyMemoryRegionBitSet::ClearBits(size_t bits_start, size_t bits_end)
++{
++  ForFolded(bits_start, bits_end, [this](size_t s, size_t e) { ClearBitsRaw(s, e); });
+ }
+ 
+ bool LazyMemoryRegionBitSet::Create(size_t bits)
+@@ -39,7 +78,7 @@ void LazyMemoryRegionBitSet::CheckBitIndicesWriteable(size_t bits_start, size_t
+   m_region.EnsureMemoryPagesWritable(start_byte, end_byte - start_byte);
+ }
+ 
+-void LazyMemoryRegionBitSet::SetBits(size_t bits_start, size_t bits_end)
++void LazyMemoryRegionBitSet::SetBitsRaw(size_t bits_start, size_t bits_end)
+ {
+   if (bits_start >= bits_end)
+     return;
+@@ -66,7 +105,7 @@ void LazyMemoryRegionBitSet::SetBits(size_t bits_start, size_t bits_end)
+     m_pointer[bits_end / 32] |= extra_last_word;
+ }
+ 
+-void LazyMemoryRegionBitSet::ClearBits(size_t bits_start, size_t bits_end)
++void LazyMemoryRegionBitSet::ClearBitsRaw(size_t bits_start, size_t bits_end)
+ {
+   if (bits_start >= bits_end)
+     return;
+diff --git a/Source/Core/Common/LazyMemoryRegionBitSet.h b/Source/Core/Common/LazyMemoryRegionBitSet.h
+index f075f12..8ffa8a7 100644
+--- a/Source/Core/Common/LazyMemoryRegionBitSet.h
++++ b/Source/Core/Common/LazyMemoryRegionBitSet.h
+@@ -24,12 +24,14 @@ public:
+ 
+   bool TestBit(size_t bit) const
+   {
++    bit &= m_fold_mask;
+     CheckBitIndexReadable(bit);
+     return (m_pointer[bit / 32] & (1 << (bit % 32))) != 0;
+   }
+ 
+   void SetBit(size_t bit)
+   {
++    bit &= m_fold_mask;
+     CheckBitIndexWriteable(bit);
+     m_region.EnsureMemoryPageWritable(bit / 8);
+     m_pointer[bit / 32] |= (1 << (bit % 32));
+@@ -37,6 +39,7 @@ public:
+ 
+   void ClearBit(size_t bit)
+   {
++    bit &= m_fold_mask;
+     CheckBitIndexWriteable(bit);
+     m_region.EnsureMemoryPageWritable(bit / 8);
+     m_pointer[bit / 32] &= ~(1 << (bit % 32));
+@@ -51,10 +54,19 @@ public:
+ private:
+   LazyMemoryRegion m_region;
+   u32* m_pointer;
++  // Web build: there is no virtual memory, so a "lazy" region is real memory. Bit sets that span the
++  // whole 4 GiB address space (128 MiB each) are folded onto a small window instead: bit i lives at
++  // i & m_fold_mask. Everywhere else the mask is all ones and nothing changes.
++  size_t m_fold_mask = ~size_t(0);
+   size_t m_bits;
+   bool m_valid;
+ 
+   bool Create(size_t bits);
++  static size_t FoldedSize(size_t bits);
++  void SetBitsRaw(size_t bits_start, size_t bits_end);
++  void ClearBitsRaw(size_t bits_start, size_t bits_end);
++  template <typename F>
++  void ForFolded(size_t bits_start, size_t bits_end, F f);
+ 
+   void CheckBitIndexReadable(size_t bit) const
+   {
+diff --git a/Source/Core/Core/HW/GPFifo.cpp b/Source/Core/Core/HW/GPFifo.cpp
+index 0de434b..aca2bac 100644
+--- a/Source/Core/Core/HW/GPFifo.cpp
++++ b/Source/Core/Core/HW/GPFifo.cpp
+@@ -102,9 +102,10 @@ void GPFifoManager::UpdateGatherPipe()
+       processor_interface.m_fifo_cpu_write_pointer = processor_interface.m_fifo_cpu_base;
+     else
+       processor_interface.m_fifo_cpu_write_pointer += GATHER_PIPE_SIZE;
+-
+-    system.GetCommandProcessor().GatherPipeBursted();
+   }
++  // gc-webgpu: one bookkeeping pass for all chunks copied above
++  if (processed)
++    system.GetCommandProcessor().GatherPipeBurstedN(static_cast<u32>(processed / GATHER_PIPE_SIZE));
+ 
+   // move back the spill bytes
+   memmove(m_gather_pipe, m_gather_pipe + processed, pipe_count);
+diff --git a/Source/Core/Core/State.cpp b/Source/Core/Core/State.cpp
+index 162a8b6..200999f 100644
+--- a/Source/Core/Core/State.cpp
++++ b/Source/Core/Core/State.cpp
+@@ -882,6 +882,230 @@ void LoadAs(Core::System& system, std::string filename)
+   });
+ }
+ 
++
++// Web savestates use independently compressed, checksummed blocks in an OPFS
++// file. No complete uncompressed state or undo state resides in the WASM heap.
++#ifdef __EMSCRIPTEN__
++extern "C" int gcw_state_io(int file, int mode, u32 offset, void* data, u32 size);
++extern "C" void gcw_notify(const char* kind, const char* text);
++namespace
++{
++constexpr u32 WEB_STATE_MAGIC = 0x31574347; // GCW1
++constexpr u32 WEB_STATE_BLOCK = 256 * 1024;
++constexpr u32 WEB_STATE_LIMIT = 512 * 1024 * 1024;
++
++struct WebStateHeader
++{
++  u32 magic = WEB_STATE_MAGIC;
++  u32 version = STATE_VERSION;
++  char game[8]{};
++};
++struct WebStateBlock
++{
++  u32 raw = 0;
++  u32 stored = 0;
++  u32 check = 0;
++};
++static_assert(sizeof(WebStateHeader) == 16 && sizeof(WebStateBlock) == 12);
++
++u32 WebStateChecksum(const char* bytes, u32 size)
++{
++  u32 hash = 2166136261u;
++  for (u32 i = 0; i < size; ++i)
++    hash = (hash ^ static_cast<u8>(bytes[i])) * 16777619u;
++  return hash;
++}
++
++struct WebStateStream
++{
++  WebStateStream(int file_id, bool writing) : file(file_id), write(writing) {}
++  int file;
++  bool write;
++  u32 offset = 0, total = 0, cursor = 0, available = 0;
++  bool ended = false;
++  std::array<char, WEB_STATE_BLOCK> raw{};
++  std::array<char, sizeof(WebStateBlock) + LZ4_COMPRESSBOUND(WEB_STATE_BLOCK)> packed{};
++
++  bool IO(void* data, u32 size)
++  {
++    if (offset > WEB_STATE_LIMIT || size > WEB_STATE_LIMIT - offset ||
++        !gcw_state_io(file, write ? 1 : 0, offset, data, size))
++      return false;
++    offset += size;
++    return true;
++  }
++  bool Header()
++  {
++    WebStateHeader expected;
++    SConfig::GetInstance().GetGameID().copy(expected.game, sizeof(expected.game));
++    if (write)
++      return IO(&expected, sizeof(expected));
++    WebStateHeader actual;
++    return IO(&actual, sizeof(actual)) && actual.magic == expected.magic &&
++           actual.version == expected.version && !memcmp(actual.game, expected.game, sizeof(actual.game));
++  }
++  bool FlushBlock()
++  {
++    if (!available)
++      return true;
++    WebStateBlock block;
++    block.raw = available;
++    const int size = LZ4_compress_default(raw.data(), packed.data() + sizeof(block), available,
++                                          packed.size() - sizeof(block));
++    if (size <= 0)
++      return false;
++    block.stored = size;
++    block.check = WebStateChecksum(raw.data(), available);
++    available = 0;
++    memcpy(packed.data(), &block, sizeof(block));
++    return IO(packed.data(), sizeof(block) + block.stored);
++  }
++  bool ReadBlock()
++  {
++    WebStateBlock block;
++    if (!IO(&block, sizeof(block)))
++      return false;
++    if (!block.raw)
++    {
++      ended = !block.stored && !block.check && gcw_state_io(file, 2, offset, nullptr, 0);
++      return ended;
++    }
++    if (block.raw > raw.size() || !block.stored || block.stored > packed.size() - sizeof(block) ||
++        block.raw > WEB_STATE_LIMIT - total || !IO(packed.data(), block.stored))
++      return false;
++    const int result = LZ4_decompress_safe(packed.data(), raw.data(), block.stored, block.raw);
++    if (result != static_cast<int>(block.raw) || WebStateChecksum(raw.data(), block.raw) != block.check)
++      return false;
++    total += block.raw;
++    cursor = 0;
++    available = block.raw;
++    return true;
++  }
++  bool Bytes(void* buffer, u32 size)
++  {
++    auto* data = static_cast<char*>(buffer);
++    if (write && size > WEB_STATE_LIMIT - total)
++      return false;
++    if (write)
++      total += size;
++    while (size)
++    {
++      if (write)
++      {
++        const u32 count = std::min(size, WEB_STATE_BLOCK - available);
++        memcpy(raw.data() + available, data, count);
++        available += count;
++        data += count;
++        size -= count;
++        if (available == WEB_STATE_BLOCK && !FlushBlock())
++          return false;
++      }
++      else
++      {
++        if (cursor == available && (ended || !ReadBlock() || ended))
++          return false;
++        const u32 count = std::min(size, available - cursor);
++        memcpy(data, raw.data() + cursor, count);
++        cursor += count;
++        data += count;
++        size -= count;
++      }
++    }
++    return true;
++  }
++  static bool Transfer(void* context, void* data, u32 size)
++  {
++    return static_cast<WebStateStream*>(context)->Bytes(data, size);
++  }
++  bool Finish()
++  {
++    WebStateBlock end{};
++    return FlushBlock() && IO(&end, sizeof(end));
++  }
++  bool Verify()
++  {
++    if (!Header())
++      return false;
++    while (!ended)
++      if (!ReadBlock())
++        return false;
++    return total > 0;
++  }
++};
++
++bool WriteWebState(Core::System& system, int file)
++{
++  WebStateStream stream(file, true);
++  if (!stream.Header())
++    return false;
++  PointerWrap wrap(&stream, WebStateStream::Transfer, PointerWrap::Mode::Write);
++  DoState(system, wrap);
++  return wrap.IsWriteMode() && stream.Finish() &&
++         gcw_state_io(file, 3, stream.offset, nullptr, 0);
++}
++
++bool ReadWebState(Core::System& system, int file)
++{
++  WebStateStream stream(file, false);
++  if (!stream.Header())
++    return false;
++  PointerWrap wrap(&stream, WebStateStream::Transfer, PointerWrap::Mode::Read);
++  gcw_notify("web-state-trace", "deserialize start");
++  DoState(system, wrap);
++  gcw_notify("web-state-trace", "deserialize done");
++  return wrap.IsReadMode() && stream.available == stream.cursor && stream.ReadBlock() && stream.ended;
++}
++}
++
++void RunWebStateOperation(Core::System& system, bool load)
++{
++  if (!Core::IsRunning(system) || system.IsWii() || system.IsMIOS() ||
++      (load && !CheckIfStateLoadIsAllowed(system)) || system.GetMovie().IsMovieActive())
++  {
++    gcw_notify("web-state-error", "Streaming save states need a running GameCube game with no input movie.");
++    return;
++  }
++  Core::RunOnCPUThread(system, [&system, load] {
++    if (!load)
++    {
++      if (WriteWebState(system, 0))
++        gcw_notify("web-state-ok", "saved");
++      else
++        gcw_notify("web-state-error", "Could not write the snapshot. The previous slot was not changed.");
++      return;
++    }
++    // Check all blocks before touching game state. Keep a second disk-backed
++    // stream for undo in case the underlying emulator rejects the snapshot.
++    gcw_notify("web-state-trace", "verify");
++    if (!WebStateStream(0, false).Verify())
++    {
++      gcw_notify("web-state-error", "This snapshot is damaged or belongs to another game or build.");
++      return;
++    }
++    gcw_notify("web-state-trace", "rollback write");
++    if (!WriteWebState(system, 1))
++    {
++      gcw_notify("web-state-error", "Could not make a rollback snapshot. The game was not changed.");
++      return;
++    }
++    gcw_notify("web-state-trace", "apply state");
++    if (!ReadWebState(system, 0))
++    {
++      const bool restored = ReadWebState(system, 1);
++      gcw_notify("web-state-error", restored ? "This snapshot could not be loaded. The running game was restored."
++                                            : "The snapshot and rollback could not be loaded. Reopen the game.");
++    }
++    else
++    {
++      gcw_notify("web-state-trace", "apply complete");
++      if (s_on_after_load_callback)
++        s_on_after_load_callback();
++      gcw_notify("web-state-ok", "loaded");
++    }
++  });
++}
++#endif
++
+ void SetOnAfterLoadCallback(AfterLoadCallbackFunc callback)
+ {
+   s_on_after_load_callback = std::move(callback);
+diff --git a/Source/Core/VideoCommon/CommandProcessor.cpp b/Source/Core/VideoCommon/CommandProcessor.cpp
+index 1dbf466..2548594 100644
+--- a/Source/Core/VideoCommon/CommandProcessor.cpp
++++ b/Source/Core/VideoCommon/CommandProcessor.cpp
+@@ -336,6 +336,52 @@ void CommandProcessorManager::RegisterMMIO(MMIO::Mapping* mmio, u32 base)
+   mmio->Register(base | FIFO_READ_POINTER_HI, fifo_read_hi_r, fifo_read_hi_w);
+ }
+ 
++// Toolster: in a browser the graphics thread can fall far behind the CPU thread. The queue then reached its high mark
++// and raised an overflow interrupt that games almost never see on a real console; some of them hang in its handler.
++// The CPU thread waits for the graphics thread just before that would happen.
++void CommandProcessorManager::WaitForGpuRoom(u32 bytes)
++{
++  if (!m_system.IsDualCoreMode() || m_fifo.CPHiWatermark == 0 ||
++      !m_fifo.bFF_GPReadEnable.load(std::memory_order_relaxed) ||
++      m_fifo.CPReadWriteDistance.load(std::memory_order_relaxed) + bytes <= m_fifo.CPHiWatermark)
++  {
++    return;
++  }
++  m_system.GetFifo().RunGpu();
++  m_system.GetFifo().FlushGpu();
++}
++
++// gc-webgpu: same as n calls of GatherPipeBursted(), with the status update, the shared distance
++// counter and the GPU wake-up done once (each was paid per 32 bytes before).
++void CommandProcessorManager::GatherPipeBurstedN(u32 n)
++{
++  if (n == 1 || !m_cp_ctrl_reg.GPLinkEnable)
++  {
++    for (u32 k = 0; k < n; k++)
++      GatherPipeBursted();
++    return;
++  }
++  SetCPStatusFromCPU();
++  auto& processor_interface = m_system.GetProcessorInterface();
++  u32 wp = m_fifo.CPWritePointer.load(std::memory_order_relaxed);
++  const u32 end = m_fifo.CPEnd.load(std::memory_order_relaxed);
++  const u32 base = m_fifo.CPBase.load(std::memory_order_relaxed);
++  for (u32 k = 0; k < n; k++)
++    wp = wp == end ? base : wp + GPFifo::GATHER_PIPE_SIZE;
++  m_fifo.CPWritePointer.store(wp, std::memory_order_relaxed);
++  if (m_cp_ctrl_reg.GPReadEnable)
++  {
++    processor_interface.m_fifo_cpu_write_pointer = wp;
++    processor_interface.m_fifo_cpu_base = base;
++    processor_interface.m_fifo_cpu_end = end;
++  }
++  if (m_fifo.bFF_HiWatermark.load(std::memory_order_relaxed) != 0)
++    m_system.GetCoreTiming().ForceExceptionCheck(0);
++  WaitForGpuRoom(GPFifo::GATHER_PIPE_SIZE * n);
++  m_fifo.CPReadWriteDistance.fetch_add(GPFifo::GATHER_PIPE_SIZE * n, std::memory_order_seq_cst);
++  m_system.GetFifo().RunGpu();
++}
++
+ void CommandProcessorManager::GatherPipeBursted()
+ {
+   SetCPStatusFromCPU();
+@@ -383,6 +429,7 @@ void CommandProcessorManager::GatherPipeBursted()
+   if (m_fifo.bFF_HiWatermark.load(std::memory_order_relaxed) != 0)
+     m_system.GetCoreTiming().ForceExceptionCheck(0);
+ 
++  WaitForGpuRoom(GPFifo::GATHER_PIPE_SIZE);
+   m_fifo.CPReadWriteDistance.fetch_add(GPFifo::GATHER_PIPE_SIZE, std::memory_order_seq_cst);
+ 
+   m_system.GetFifo().RunGpu();
+diff --git a/Source/Core/VideoCommon/CommandProcessor.h b/Source/Core/VideoCommon/CommandProcessor.h
+index 976592c..b1f5022 100644
+--- a/Source/Core/VideoCommon/CommandProcessor.h
++++ b/Source/Core/VideoCommon/CommandProcessor.h
+@@ -172,6 +172,8 @@ public:
+   void SetCPStatusFromGPU();
+   void SetCPStatusFromCPU();
+   void GatherPipeBursted();
++  void WaitForGpuRoom(u32 bytes);
++  void GatherPipeBurstedN(u32 n);  // gc-webgpu: n bursts at once, bookkeeping done once
+   void UpdateInterrupts(u64 userdata);
+   void UpdateInterruptsFromVideoBackend(u64 userdata);
+ 
+diff --git a/Source/Core/VideoCommon/TextureCacheBase.cpp b/Source/Core/VideoCommon/TextureCacheBase.cpp
+index b84fceb..79f2a17 100644
+--- a/Source/Core/VideoCommon/TextureCacheBase.cpp
++++ b/Source/Core/VideoCommon/TextureCacheBase.cpp
+@@ -7,6 +7,7 @@
+ #include <chrono>
+ #include <cmath>
+ #include <cstring>
++#include <cstdlib>
+ #include <memory>
+ #include <string>
+ #include <utility>
+@@ -470,7 +471,9 @@ void TextureCacheBase::SerializeTexture(AbstractTexture* tex, const TextureConfi
+     // When measuring, this will be set aside and not written to,
+     // but when writing we'll use this pointer directly to avoid
+     // needing to allocate/free an extra buffer.
+-    u8* texture_data = p.DoExternal(total_size);
++    if (p.IsStreaming())
++      p.Do(total_size);
++    u8* texture_data = p.IsStreaming() ? nullptr : p.DoExternal(total_size);
+ 
+     if (!skip_readback && p.IsMeasureMode())
+     {
+@@ -492,9 +495,26 @@ void TextureCacheBase::SerializeTexture(AbstractTexture* tex, const TextureConfi
+ 
+           u32 stride = AbstractTexture::CalculateStrideForFormat(config.format, level_width);
+           u32 size = stride * level_height;
+-          m_readback_texture->ReadTexels(rect, texture_data, stride);
+-
+-          texture_data += size;
++          if (p.IsStreaming())
++          {
++            // Only stage one mip, never the state or an entire texture array.
++            std::unique_ptr<u8, decltype(&std::free)> mip(
++                static_cast<u8*>(std::calloc(size, 1)), std::free);
++            if (!mip)
++            {
++              p.SetMeasureMode();
++              return;
++            }
++            m_readback_texture->ReadTexels(rect, mip.get(), stride);
++            p.DoArray(mip.get(), size);
++            if (!p.IsWriteMode())
++              return;
++          }
++          else
++          {
++            m_readback_texture->ReadTexels(rect, texture_data, stride);
++            texture_data += size;
++          }
+         }
+       }
+     }
+@@ -513,7 +533,9 @@ std::optional<TextureCacheBase::TexPoolEntry> TextureCacheBase::DeserializeTextu
+   // Read in the size from the save state, then texture data will point to
+   // a region of size total_size where textures are stored.
+   u32 total_size = 0;
+-  u8* texture_data = p.DoExternal(total_size);
++  if (p.IsStreaming())
++    p.Do(total_size);
++  u8* texture_data = p.IsStreaming() ? nullptr : p.DoExternal(total_size);
+ 
+   if (!p.IsReadMode() || total_size == 0)
+     return std::nullopt;
+@@ -540,7 +562,24 @@ std::optional<TextureCacheBase::TexPoolEntry> TextureCacheBase::DeserializeTextu
+         return tex;
+       }
+ 
+-      tex->texture->Load(level, level_width, level_height, level_width, &texture_data[start], size);
++      if (p.IsStreaming())
++      {
++        std::unique_ptr<u8, decltype(&std::free)> mip(
++            static_cast<u8*>(std::malloc(size)), std::free);
++        if (!mip)
++        {
++          p.SetMeasureMode();
++          return std::nullopt;
++        }
++        p.DoArray(mip.get(), static_cast<u32>(size));
++        if (!p.IsReadMode())
++          return std::nullopt;
++        tex->texture->Load(level, level_width, level_height, level_width, mip.get(), size);
++      }
++      else
++      {
++        tex->texture->Load(level, level_width, level_height, level_width, &texture_data[start], size);
++      }
+       start += size;
+     }
+   }
+@@ -704,6 +743,11 @@ void TextureCacheBase::DoLoadState(PointerWrap& p)
+     // Even if the texture isn't valid, we still need to create the cache entry object
+     // to update the point in the state state. We'll just throw it away if it's invalid.
+     auto tex = DeserializeTexture(p);
++    if (!tex)
++    {
++      p.SetMeasureMode();
++      return;
++    }
+     auto entry =
+         std::make_shared<TCacheEntry>(std::move(tex->texture), std::move(tex->framebuffer));
+     entry->textures_by_hash_iter = m_textures_by_hash.end();

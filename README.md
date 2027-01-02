@@ -18,6 +18,7 @@ site are built from exactly this code.
 | `dos-emulator` | [DOS emulator](https://toolster.net/dos_emulator) | [DOSBox Pure](https://codeberg.org/schelling/dosbox-pure), commit `9f829672`, with our changes (already applied here, listed in `engine_src/patch.py`) | GPL-2.0-or-later |
 | `amiga-emulator` | [Amiga emulator](https://toolster.net/amiga_emulator) | [PUAE](https://github.com/libretro/libretro-uae), commit `5f08f5b3f54f30417d88485f37a9bccb2cb2201c`, with our changes (already applied here, listed in `engine_src/patch.py`), and the free [AROS](https://github.com/aros-development-team/AROS) system ROM of 20 August 2026 | GPL-2.0, ROM: APL-1.1 |
 | `saturn-emulator` | [Sega Saturn emulator](https://toolster.net/saturn_emulator) | [Beetle Saturn](https://github.com/libretro/beetle-saturn-libretro), commit `49005753c8061ace6709736aefc0a775e45ec335`, with our change (already applied here, listed in `engine_src/patches/core.patch`), and two free start programs: [saturn-bios](https://github.com/cheviman/saturn-bios) v0.2.1 and [SaturnOpenBios](https://github.com/viruztt/saturn-open-bios) v0.1.0 | GPL-2.0-or-later |
+| `gamecube-emulator` | [GameCube emulator](https://toolster.net/gamecube_emulator) | [Dolphin](https://github.com/dolphin-emu/dolphin), commit `44a1e006d172b426c489581ee1c362b82438438d`, in the browser port [gamecube-webgpu](https://github.com/alishobeiri/gamecube-webgpu), commit `833644c0581bdfa31dde738074c3b977d511468f`, with our changes | GPL-2.0-or-later |
 
 ## Building
 
@@ -143,3 +144,17 @@ bash engine_src/build.sh beetle-saturn <emsdk>/upstream/emscripten out
 `emu.bin` on the site is `emu.wasm` compressed with gzip. `boot1.bin` and `boot2.bin` are the released files of the two start
 programs (`saturn-bios-headless.bin` and `boot.rom`) without the empty tail, compressed the same way; how to build them is in
 `saturn-bios/README.md` and `saturn-open-bios/README.md`.
+
+### GameCube
+
+The source is large, so the complete tree with all submodules and our changes already applied is an archive in
+[Releases](https://github.com/AsyncSoul78/toolster-emulators/releases/tag/gamecube-emulator-1). This folder holds our part of it: `port/` (the browser
+port with our changes), `wrap/` (the frame and its workers), `toolster.patch` (all changes to Dolphin). Left out of the archive: prebuilt
+libraries of other platforms, data files the build does not use, and the encryption keys of the Wii, which a GameCube does not need.
+It needs Emscripten 7.0.1 (`EMSDK` set, `emcc` in `PATH`), CMake, Ninja and Python 3:
+
+```
+tar xf gamecube-emulator-source.tar.xz
+cd gamecube-emulator
+bash build.sh
+```
