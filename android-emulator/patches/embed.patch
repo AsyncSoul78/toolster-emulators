@@ -1,0 +1,169 @@
+diff --git a/web/src/android-main.tsx b/web/src/android-main.tsx
+index 5647c08..4c89939 100644
+--- a/web/src/android-main.tsx
++++ b/web/src/android-main.tsx
+@@ -11,6 +11,7 @@ import "./bench.css";
+ import { flushSync } from "react-dom";
+ import { createRoot } from "react-dom/client";
+ import { watchTheme } from "./android-theme.ts";
++import "./embed-bridge.ts";
+ import { androidUi, machineHasRun, uiError, uiFull, uiTheme } from "./android-ui.ts";
+ import { Page } from "./components/android/Page.tsx";
+ 
+diff --git a/web/src/android.ts b/web/src/android.ts
+index a688b5d..b24fb47 100644
+--- a/web/src/android.ts
++++ b/web/src/android.ts
+@@ -143,6 +143,7 @@
+ // A Save also waits while Android lists the files that went in (files.indexing()): a saved phone would keep them hidden.
+ // A file drag shows the stage's targets while the phone runs (uiDrop). The status lines `files`, `files room` and
+ // `files index` are its.
++import { embedHome, embedVm } from "./embed-bridge.ts";
+ import { android, androidWhy } from "virtual:unkernel-android";
+ import { glUrl } from "virtual:unkernel-kernel";
+ import type { NetSpec } from "../../js/core/devices.ts";
+@@ -2838,6 +2839,9 @@ function running(vm: WorkerKernel, s: Served, from: Restored | undefined) {
+ 	status("stage", `${booted ? "booting" : "restored"}, running (${vm.stats().cpus} CPUs, ${vm.transport}) at ${secs()} s`);
+ 	(globalThis as { vm?: KernelHandle }).vm = vm;
+ 	netVm = vm;
++	embedVm(vm);
++	if (booted) onHome.push(embedHome);
++	else embedHome();
+ 	netSession.ready();
+ 	prefetchFor(vm, s);
+ 	facts.display = "scanout";
+@@ -2874,6 +2878,7 @@ function running(vm: WorkerKernel, s: Served, from: Restored | undefined) {
+ 		agent.machineEnded();
+ 		if (linkVm === vm) endLink();
+ 		if (netVm === vm) netVm = null;
++		embedVm(null);
+ 	});
+ 	paint(vm);
+ 	inputs(vm);
+diff --git a/web/src/embed-bridge.ts b/web/src/embed-bridge.ts
+new file mode 100644
+index 0000000..52a31ae
+--- /dev/null
++++ b/web/src/embed-bridge.ts
+@@ -0,0 +1,101 @@
++// SPDX-License-Identifier: MIT
++// Copyright (C) 2027 toolster.net
++// The page inside another page's frame (?embed=1): only the phone shows (embed.css), and the page around it, of the same
++// origin, drives it by messages. Out: { from: "phone", type: "state", state } whenever what the outer page shows changes,
++// { type: "ready" } once, { type: "profile", ok, failed } after a profile. In: { to: "phone", cmd, ... }, see COMMANDS.
++// A profile is what makes one Android look different from another: shell commands run once the home screen is up.
++import "./embed.css";
++import type { KernelHandle } from "../../js/web.ts";
++import { execWithin } from "./android-manifest.ts";
++import { androidUi, filesApi, type AndroidUi } from "./android-ui.ts";
++
++export const EMBED = new URLSearchParams(location.search).get("embed") === "1";
++
++/** One step of a profile: a program with its arguments, or a file put at a path of the phone first. */
++export interface ProfileStep { file: string; args: string[] }
++
++const STEP_MS = 30000;
++let phone: KernelHandle | null = null;
++let home = false;
++let pending: ProfileStep[] | null = null;
++
++const post = (m: Record<string, unknown>) => parent.postMessage({ from: "phone", ...m }, location.origin);
++const click = (id: string) => document.getElementById(id)?.click();
++
++/** What the outer page needs of the store: plain data, no functions. */
++function view(s: AndroidUi) {
++	const c = s.circle;
++	return {
++		circle: c.kind,
++		got: c.kind === "downloading" ? c.got : 0,
++		total: c.kind === "downloading" ? c.total : 0,
++		why: c.kind === "failed" ? c.text : c.kind === "unsupported" ? c.why : "",
++		phase: s.phase,
++		running: s.runningSince !== null && !s.ended,
++		ended: s.ended,
++		home,
++		shell: s.term.ready,
++		res: s.ran ?? s.res,
++		apk: s.apkBusy ? { label: s.apkBusy.label, progress: s.apkBusy.progress } : null,
++		toast: s.toast?.msg ?? "",
++		error: s.error,
++		crashes: Object.values(s.debug.phones).reduce((n, p) => n + p.crashes.length, 0),
++	};
++}
++
++async function runProfile(steps: ProfileStep[]) {
++	if (!phone || !home) return void (pending = steps);
++	let ok = 0;
++	const failed: string[] = [];
++	for (const st of steps) {
++		try {
++			const r = await execWithin(phone, STEP_MS, st.file, st.args);
++			if (r.exitCode === 0) ok++;
++			else failed.push(`${st.file} ${st.args.join(" ")}: ${r.exitCode}`);
++		} catch (e) { failed.push(`${st.file}: ${(e as Error).message}`); }
++	}
++	post({ type: "profile", ok, failed });
++}
++
++const COMMANDS: Record<string, (m: Record<string, unknown>) => void> = {
++	start: () => click("start"),
++	back: () => click("row-back"),
++	home: () => click("row-home"),
++	apps: () => click("row-apps"),
++	apk: (m) => {
++		const input = document.getElementById("apkfile") as HTMLInputElement | null, dt = new DataTransfer();
++		for (const f of m.files as File[]) dt.items.add(f);
++		if (!input) return;
++		input.files = dt.files;
++		input.dispatchEvent(new Event("change", { bubbles: true }));
++	},
++	files: (m) => filesApi()?.take(m.files as File[], 0, "pick"),
++	profile: (m) => void runProfile(m.steps as ProfileStep[]),
++	focus: () => document.getElementById("fb")?.focus(),
++};
++
++/** android.ts: the machine runs (or ended: null), and its home screen came. */
++export const embedVm = (vm: KernelHandle | null) => { phone = vm; if (!vm) home = false; };
++export function embedHome() {
++	home = true;
++	if (EMBED) post({ type: "state", state: view(androidUi.get()) });
++	const steps = pending;
++	pending = null;
++	if (steps) void runProfile(steps);
++}
++
++if (EMBED) {
++	document.documentElement.dataset.embed = "1";
++	addEventListener("message", (e) => {
++		if (e.origin !== location.origin || e.source !== parent || e.data?.to !== "phone") return;
++		COMMANDS[e.data.cmd as string]?.(e.data);
++	});
++	let last = "";
++	androidUi.subscribe(() => {
++		const state = view(androidUi.get()), now = JSON.stringify(state);
++		if (now === last) return;
++		last = now;
++		post({ type: "state", state });
++	});
++	post({ type: "ready" });
++}
+diff --git a/web/src/embed.css b/web/src/embed.css
+new file mode 100644
+index 0000000..0ee0ee1
+--- /dev/null
++++ b/web/src/embed.css
+@@ -0,0 +1,14 @@
++/* SPDX-License-Identifier: MIT */
++/* Copyright (C) 2027 toolster.net */
++/* The page inside a frame (?embed=1, embed-bridge.ts): the screen alone, edge to edge. The outer page draws the phone's
++   body, its keys and every control, so each page can have a look of its own. */
++html[data-embed], html[data-embed] body { margin: 0; background: #000; overflow: hidden; }
++html[data-embed] #android { background: #000; }
++html[data-embed] #android > *:not(#android-stage) { display: none !important; }
++html[data-embed] #android-stage > *:not(#left) { display: none !important; }
++html[data-embed] #android-stage { position: fixed; inset: 0; margin: 0; padding: 0; border: 0; background: #000; }
++html[data-embed] #left { position: fixed; inset: 0; margin: 0; padding: 0; display: block; background: #000; }
++html[data-embed] .android-frame { position: absolute; inset: 0; width: auto; height: auto; margin: 0; padding: 0; border: 0; border-radius: 0; box-shadow: none; background: #000; transform: none; }
++html[data-embed] .android-screen { position: absolute; inset: 0; width: 100%; height: 100%; border-radius: 0; }
++html[data-embed] #fb { display: block; width: 100% !important; height: 100% !important; border-radius: 0; outline: none; }
++html[data-embed] .b-startblock { opacity: 0; pointer-events: none; }
