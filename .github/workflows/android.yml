@@ -83,6 +83,7 @@ jobs:
       - name: Build the image
         env: { ANDROID_RELEASE: "${{ matrix.version }}" }
         run: |
+          mkdir -p vendor/toolchain vendor/build vendor/downloads vendor/src   # the steps that run as this user write here
           sudo env ZIG="$(command -v zig)" ANDROID_RELEASE="$ANDROID_RELEASE" guest/build.sh distro android
           ls -l "vendor/build/android-$ANDROID_RELEASE"
       - uses: actions/upload-artifact@v4
