@@ -40,7 +40,13 @@ function step(show, rate, speed) {
 function draw() { var v = E._emu_video(); show(0, v, W, H); show(1, v + W * H * 4, W, H); }
 function news() { var off = !!E._emu_stopped(); return { dirty: !!E._emu_save_dirty(), off: off, now: off }; }
 
+// Milliseconds spent on turning game code into WebAssembly.
+function builtMs() { return new DataView(E.HEAPU8.buffer).getUint32(E._emu_jit_stats() + 20, true) / 1000; }
+
 var OPS = {
+    // Only for the ?fps address: the speed of the device in this thread; the game with and without compiled code.
+    probe: function (m) { if (!self.emuProbe) { importScripts(m.js); } return self.emuProbe(); },
+    jit: function (m) { E._emu_jit(m.on ? 1 : 0, 0, 1); return {}; },
     init: async function (m) {
         conf = m.conf;
         want = conf.buffer_sec;
@@ -105,6 +111,8 @@ var OPS = {
 var conf = {}, screens = [], pens = [], out = null, outRate = 48000, beatAt = 0;
 var on = false, frames = 0, acc = 0, last = 0, avg = 0, speed = 1, queued = 0, want = 0, rafId = 0, waitId = 0, dirtyNow = false;
 var drawn = 0, busy = 0;        // for the speed readout: pictures shown and milliseconds spent
+// The same by parts: frames computed without a picture and with it, putting the picture on the screen, all calls of tick().
+var cost = { plain: 0, plainMs: 0, full: 0, fullMs: 0, outMs: 0, ticks: 0 };
 
 function attach(list) {
     screens = list || [];
@@ -161,6 +169,7 @@ function tick() {
     unplan();
     if (!on) { return; }
     plan();
+    cost.ticks++;
     var now = performance.now(), dt = now - last, fps = gameFps(), due = dt / 1000 * fps * speed;
     last = now;
     if (dt < 60) { avg = avg ? avg + (dt - avg) * 0.05 : dt; }
@@ -175,12 +184,17 @@ function tick() {
         var behind = n > Math.max(1, Math.ceil(speed));
         for (var i = 0; i < n; i++) {
             var end = i === n - 1 || performance.now() - now > conf.budget_ms;
+            var t0 = performance.now();
             step(end ? (behind ? 2 : 1) : 0, rateNow(), speed);
+            t0 = performance.now() - t0;
+            if (end) { cost.full++; cost.fullMs += t0; } else { cost.plain++; cost.plainMs += t0; }
             frames++;
             if (end) { if (i < n - 1) { acc = 0; } break; }
         }
+        var t1 = performance.now();
         draw();
         drawn++;
+        cost.outMs += performance.now() - t1;
         busy += performance.now() - now;
         beat(now);
     } catch (x) {
@@ -200,6 +214,8 @@ function beat(now) {
     b.frames = frames;
     b.drawn = drawn;
     b.busy = busy;
+    b.cost = cost;
+    b.built = builtMs();
     dirtyNow = false;
     self.postMessage(b);
 }
